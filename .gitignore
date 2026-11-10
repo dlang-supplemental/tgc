@@ -8,3 +8,4 @@ tgc-test-*
 *.o
 *.lst
 *.lib
+!/README.md
