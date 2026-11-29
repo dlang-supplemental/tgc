@@ -70,6 +70,25 @@ dub run --config=responsiveness-demo-rtflag -- --DRT-gcopt=gc:tgc
 
 **Responsiveness metric:** while a worker thread allocates and calls `GC.collect()` on its own heap, the main thread sleeps 1 ms per tick and records the worst tick duration. Pass when worst stall `< 250 ms` and the main thread completes at least 5 ticks (see `test/tgc_responsiveness.d`). Default stop-the-world GC typically fails this under the same load.
 
+== Benchmarks
+
+Live comparison of `tgc` vs the default `conservative` GC (worst main-thread stall, single-thread allocation throughput, and multi-thread allocation throughput), measured on GitHub-hosted Windows, macOS, Linux, and FreeBSD runners:
+
+link:https://dlang-supplemental.github.io/tgc/[tgc benchmark report]
+
+Each CI run on `main` publishes that HTML report to GitHub Pages and also uploads a `tgc-benchmarks-report` artifact (a zip of the same `site/` folder). The workflow is `.github/workflows/benchmarks.yml`. Linux armhf and riscv64 are tested in CI under QEMU but are left out of the timing report, because emulation would distort the numbers.
+
+Run the suite locally (build once, then run the same binary against each GC):
+
+[source,powershell]
+----
+dub build --config=benchmark --build=release
+./tgc-benchmark --DRT-gcopt=gc:tgc --passes=5 --json tgc.json
+./tgc-benchmark --DRT-gcopt=gc:conservative --passes=5 --json conservative.json
+----
+
+Or in one step per collector: `dub run --config=benchmark --build=release -- --DRT-gcopt=gc:tgc --passes=5`.
+
 == Requirements
 
 * DMD 2.112+ or LDC with pluggable GC + `registerGCFactory` thread init hook (same era as SymGC integration).

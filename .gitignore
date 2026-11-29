@@ -2,6 +2,9 @@ __dub/
 tgc-test-*
 /tgc
 /tgc-responsiveness-demo
+/tgc-benchmark
+/bench-out/
+/site/
 *.exe
 *.pdb
 *.obj

@@ -51,3 +51,10 @@ configuration "responsiveness-demo-rtflag" {
     mainSourceFile "examples/responsiveness/main.d"
     sourcePaths "source"
 }
+
+configuration "benchmark" {
+    targetType "executable"
+    targetName "tgc-benchmark"
+    mainSourceFile "benchmarks/bench.d"
+    sourcePaths "source"
+}

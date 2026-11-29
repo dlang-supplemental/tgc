@@ -1,0 +1,357 @@
+# Multi-pass tgc vs conservative GC benchmarks on native runners.
+#
+# Timed on:
+#   Windows x64 and x86 (DMD + LDC), Windows arm64 (LDC cross-compile,
+#     run natively on windows-11-arm)
+#   macOS arm64 (LDC)
+#   Linux x64 (DMD + LDC), Linux arm64 (LDC), Linux x86 (native DMD
+#     --arch=x86, plus LDC in a debian:testing i386 container)
+#   FreeBSD x64 (pkg LDC + official DMD tarball, vmactions/freebsd-vm)
+#
+# Not timed (emulation would distort numbers; still covered by ci.yml):
+#   Linux armhf and riscv64 under QEMU.
+#
+# Each job builds one binary and runs it twice: --DRT-gcopt=gc:tgc and
+# --DRT-gcopt=gc:conservative, 5 measured passes each. Results are
+# uploaded as artifacts, merged into an HTML report, and (on main)
+# published to GitHub Pages: https://dlang-supplemental.github.io/tgc/
+#
+# Action majors verified 2026-11-29 (Node 24): checkout@v7,
+# upload-artifact@v7, download-artifact@v8, configure-pages@v6,
+# upload-pages-artifact@v5, deploy-pages@v5, setup-dlang@v2,
+# setup-qemu-action@v4, vmactions/freebsd-vm@v1.
+name: Benchmarks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64-ldc
+            os: ubuntu-latest
+            compiler: ldc-latest
+            compiler_name: ldc
+            os_name: linux
+            arch: x64
+          - name: linux-x64-dmd
+            os: ubuntu-latest
+            compiler: dmd-latest
+            compiler_name: dmd
+            os_name: linux
+            arch: x64
+          - name: linux-arm64-ldc
+            os: ubuntu-24.04-arm
+            compiler: ldc-latest
+            compiler_name: ldc
+            os_name: linux
+            arch: arm64
+          - name: linux-x86-dmd
+            os: ubuntu-latest
+            compiler: dmd-latest
+            compiler_name: dmd
+            os_name: linux
+            arch: x86
+            arch_args: --arch=x86
+            packages: gcc-multilib libc6-dev-i386
+          - name: macos-arm64-ldc
+            os: macos-latest
+            compiler: ldc-latest
+            compiler_name: ldc
+            os_name: macos
+            arch: arm64
+          - name: windows-x64-ldc
+            os: windows-latest
+            compiler: ldc-latest
+            compiler_name: ldc
+            os_name: windows
+            arch: x64
+          - name: windows-x64-dmd
+            os: windows-latest
+            compiler: dmd-latest
+            compiler_name: dmd
+            os_name: windows
+            arch: x64
+          - name: windows-x86-ldc
+            os: windows-latest
+            compiler: ldc-latest
+            compiler_name: ldc
+            os_name: windows
+            arch: x86
+            arch_args: --arch=x86
+          - name: windows-x86-dmd
+            os: windows-latest
+            compiler: dmd-latest
+            compiler_name: dmd
+            os_name: windows
+            arch: x86
+            arch_args: --arch=x86
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install 32-bit C toolchain
+        if: ${{ matrix.packages }}
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
+
+      - uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ${{ matrix.compiler }}
+
+      - name: Build benchmark
+        run: dub build --config=benchmark --build=release ${{ matrix.arch_args }}
+
+      - name: Run tgc and conservative (5 passes each)
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="${{ matrix.compiler_name }}"
+          if [[ "$name" == "ldc" ]]; then
+            ver="$(ldc2 --version 2>&1 | head -n 1)"
+          else
+            ver="$(dmd --version 2>&1 | head -n 1)"
+          fi
+          bash benchmarks/run_pair.sh \
+            --bin tgc-benchmark \
+            --job "${{ matrix.name }}" \
+            --compiler "$name" \
+            --compiler-version "$ver" \
+            --os "${{ matrix.os_name }}" \
+            --arch "${{ matrix.arch }}" \
+            --commit "${{ github.sha }}" \
+            --out-dir bench-out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-${{ matrix.name }}
+          path: bench-out/
+          if-no-files-found: error
+
+  windows-arm64:
+    name: windows-arm64-ldc
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ldc-latest
+
+      - name: Build ARM64 benchmark with ldc2
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe",
+            "$env:ProgramFiles\Microsoft Visual Studio\Installer\vswhere.exe"
+          )
+          $vswhere = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $vswhere) { throw 'vswhere.exe not found on windows-11-arm runner' }
+          $vsdev = & $vswhere -latest -products * -find '**/VsDevCmd.bat' | Select-Object -First 1
+          if (-not $vsdev) { throw 'VsDevCmd.bat not found' }
+          $script = @"
+          call `"$vsdev`" -arch=arm64 -host_arch=amd64
+          if errorlevel 1 exit /b 1
+          where ldc2
+          ldc2 --version
+          ldc2 -mtriple=aarch64-windows-msvc -O2 -release -I=source -of=tgc-benchmark.exe benchmarks/bench.d
+          "@
+          $scriptPath = Join-Path $env:RUNNER_TEMP 'tgc-bench-win-arm64.cmd'
+          [IO.File]::WriteAllText($scriptPath, $script.Trim(), (New-Object System.Text.UTF8Encoding $false))
+          cmd /c $scriptPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run tgc and conservative (5 passes each)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="$(ldc2 --version 2>&1 | head -n 1)"
+          bash benchmarks/run_pair.sh \
+            --bin tgc-benchmark \
+            --job windows-arm64-ldc \
+            --compiler ldc \
+            --compiler-version "$ver" \
+            --os windows \
+            --arch arm64 \
+            --commit "${{ github.sha }}" \
+            --out-dir bench-out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-windows-arm64-ldc
+          path: bench-out/
+          if-no-files-found: error
+
+  linux-x86-ldc:
+    name: linux-x86-ldc (debian testing)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: 386
+
+      - name: Benchmark in debian:testing i386
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/386 \
+            -v "$PWD":/src -w /src debian:testing-slim \
+            bash -lc '
+              set -eux
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends ldc dub gcc libc6-dev
+              ldc2 --version
+              dub build --compiler=ldc2 --config=benchmark --build=release
+              ver="$(ldc2 --version 2>&1 | head -n 1)"
+              bash benchmarks/run_pair.sh \
+                --bin tgc-benchmark \
+                --job linux-x86-ldc \
+                --compiler ldc \
+                --compiler-version "$ver" \
+                --os linux \
+                --arch x86 \
+                --commit "${{ github.sha }}" \
+                --emulated \
+                --out-dir bench-out
+            '
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-linux-x86-ldc
+          path: bench-out/
+          if-no-files-found: error
+
+  freebsd:
+    name: freebsd-x64-${{ matrix.compiler }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [ldc, dmd]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Benchmark in FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14"
+          arch: x86_64
+          copyback: true
+          prepare: |
+            set -eux
+            pkg install -y ldc dub ca_root_nss
+          run: |
+            set -eux
+            if [ "${{ matrix.compiler }}" = "dmd" ]; then
+              VER=$(fetch -qo - https://downloads.dlang.org/releases/LATEST)
+              fetch -o /tmp/dmd.tar.xz "https://downloads.dlang.org/releases/2.x/${VER}/dmd.${VER}.freebsd-64.tar.xz"
+              mkdir -p /tmp/dmd
+              tar -C /tmp/dmd -xf /tmp/dmd.tar.xz
+              export PATH="/tmp/dmd/dmd2/freebsd/bin64:$PATH"
+              dmd --version
+              dub build --compiler=dmd --config=benchmark --build=release
+              ver="$(dmd --version 2>&1 | head -n 1)"
+              bash benchmarks/run_pair.sh \
+                --bin tgc-benchmark \
+                --job freebsd-x64-dmd \
+                --compiler dmd \
+                --compiler-version "$ver" \
+                --os freebsd \
+                --arch x64 \
+                --commit "${{ github.sha }}" \
+                --out-dir bench-out
+            else
+              ldc2 --version
+              dub build --compiler=ldc2 --config=benchmark --build=release
+              ver="$(ldc2 --version 2>&1 | head -n 1)"
+              bash benchmarks/run_pair.sh \
+                --bin tgc-benchmark \
+                --job freebsd-x64-ldc \
+                --compiler ldc \
+                --compiler-version "$ver" \
+                --os freebsd \
+                --arch x64 \
+                --commit "${{ github.sha }}" \
+                --out-dir bench-out
+            fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-freebsd-x64-${{ matrix.compiler }}
+          path: bench-out/
+          if-no-files-found: error
+
+  report:
+    name: Compile report
+    runs-on: ubuntu-latest
+    needs: [bench, windows-arm64, linux-x86-ldc, freebsd]
+    if: always() && !cancelled()
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: bench-*
+
+      - name: Render HTML report
+        run: |
+          python3 benchmarks/render_report.py \
+            --input artifacts \
+            --output site \
+            --commit "${{ github.sha }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tgc-benchmarks-report
+          path: site/
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy GitHub Pages
+    needs: [bench, windows-arm64, linux-x86-ldc, freebsd, report]
+    if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: tgc-benchmarks-report
+          path: site
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v5

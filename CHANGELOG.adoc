@@ -2,6 +2,12 @@
 
 == 2026-11-29
 
+=== Multi-pass CI benchmarks and GitHub Pages report
+
+* Add a `benchmark` DUB config and `benchmarks/bench.d` harness that runs five timed passes (plus a warmup) of worst main-thread stall, single-thread allocation throughput, and multi-thread allocation throughput.
+* New workflow `.github/workflows/benchmarks.yml` builds one binary per native CI target and runs it twice (`--DRT-gcopt=gc:tgc` and `--DRT-gcopt=gc:conservative`). JSON artifacts are merged into a self-contained HTML report, uploaded as `tgc-benchmarks-report`, and published to https://dlang-supplemental.github.io/tgc/ on `main`.
+* Linux armhf and riscv64 stay in the test workflow only; they are excluded from timing because they run under QEMU.
+
 === Broader CI matrix
 
 * Expand `.github/workflows/ci.yml` across Windows (x64, x86, arm64), macOS arm64 (LDC; official DMD has no arm64 package), Linux (x64, x86, arm64, armhf, riscv64), and FreeBSD x64.
