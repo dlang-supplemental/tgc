@@ -6,6 +6,7 @@
 
 * Expand `.github/workflows/ci.yml` across Windows (x64, x86, arm64), macOS arm64 (LDC; official DMD has no arm64 package), Linux (x64, x86, arm64, armhf, riscv64), and FreeBSD x64.
 * Add `unittest-smoke` / `unittest-smoke-rtflag` DUB configs so emulated (QEMU) jobs can run functional tests without the 250 ms stall assert.
+* Lower the responsiveness harness `minTicks` from 50 to 5 so fast hosts (Windows arm64 in CI) are not failed just because the worker finished before 50 x 1 ms sleeps.
 * Bump workflow actions to Node 24 majors (`actions/checkout@v7`, `docker/setup-qemu-action@v4`, `vmactions/freebsd-vm@v1`).
 
 == 2026-11-10

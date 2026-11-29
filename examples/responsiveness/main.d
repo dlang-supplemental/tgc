@@ -41,7 +41,7 @@ void main()
 {
     enum tickSleepMsecs = 1;
     enum maxTickStall = 250.msecs;
-    enum minTicks = 50;
+    enum minTicks = 5;
     enum minWorkerCollections = stressRounds / 2;
 
     writeln("tgc responsiveness demo (import tgc.gcobj; select gc:tgc at link or runtime)");

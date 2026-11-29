@@ -56,7 +56,7 @@ dub run --config=responsiveness-demo
 dub run --config=responsiveness-demo-rtflag -- --DRT-gcopt=gc:tgc
 ```
 
-**Responsiveness metric:** while a worker thread allocates and calls `GC.collect()` on its own heap, the main thread sleeps 1 ms per tick and records the worst tick duration. Pass when worst stall `< 250 ms` and the main thread completes at least 50 ticks (see `test/tgc_responsiveness.d`). Default stop-the-world GC typically fails this under the same load.
+**Responsiveness metric:** while a worker thread allocates and calls `GC.collect()` on its own heap, the main thread sleeps 1 ms per tick and records the worst tick duration. Pass when worst stall `< 250 ms` and the main thread completes at least 5 ticks (see `test/tgc_responsiveness.d`). Default stop-the-world GC typically fails this under the same load.
 
 ## Requirements
 

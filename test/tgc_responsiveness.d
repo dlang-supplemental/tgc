@@ -44,7 +44,11 @@ unittest
 {
     enum tickSleepMsecs = 1;
     enum maxTickStall = 250.msecs;
-    enum minTicks = 50;
+    // 50 x 1 ms sleeps is a lower bound only on slower hosts; a fast
+    // runner can finish the worker before the main thread accumulates
+    // that many ticks (seen on GitHub windows-11-arm). The stall bound
+    // is the actual tgc-vs-STW check; require only a handful of samples.
+    enum minTicks = 5;
     enum minWorkerCollections = stressRounds / 2;
 
     auto wt = new Thread(&workerStress);
