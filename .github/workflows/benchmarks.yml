@@ -122,7 +122,7 @@ jobs:
           else
             ver="$(dmd --version 2>&1 | head -n 1)"
           fi
-          bash benchmarks/run_pair.sh \
+          sh benchmarks/run_pair.sh \
             --bin tgc-benchmark \
             --job "${{ matrix.name }}" \
             --compiler "$name" \
@@ -166,7 +166,7 @@ jobs:
           if errorlevel 1 exit /b 1
           where ldc2
           ldc2 --version
-          ldc2 -mtriple=aarch64-windows-msvc -O2 -release -I=source -of=tgc-benchmark.exe benchmarks/bench.d
+          ldc2 -mtriple=aarch64-windows-msvc -O2 -release -I=source -of=tgc-benchmark.exe benchmarks/bench.d source/tgc/package.d source/tgc/gcobj.d source/core/internal/gc/impl/tgc/gc.d
           "@
           $scriptPath = Join-Path $env:RUNNER_TEMP 'tgc-bench-win-arm64.cmd'
           [IO.File]::WriteAllText($scriptPath, $script.Trim(), (New-Object System.Text.UTF8Encoding $false))
@@ -178,7 +178,7 @@ jobs:
         run: |
           set -euo pipefail
           ver="$(ldc2 --version 2>&1 | head -n 1)"
-          bash benchmarks/run_pair.sh \
+          sh benchmarks/run_pair.sh \
             --bin tgc-benchmark \
             --job windows-arm64-ldc \
             --compiler ldc \
@@ -218,7 +218,7 @@ jobs:
               ldc2 --version
               dub build --compiler=ldc2 --config=benchmark --build=release
               ver="$(ldc2 --version 2>&1 | head -n 1)"
-              bash benchmarks/run_pair.sh \
+              sh benchmarks/run_pair.sh \
                 --bin tgc-benchmark \
                 --job linux-x86-ldc \
                 --compiler ldc \
@@ -227,6 +227,7 @@ jobs:
                 --arch x86 \
                 --commit "${{ github.sha }}" \
                 --emulated \
+                --stall-mb 32 \
                 --out-dir bench-out
             '
 
@@ -267,7 +268,7 @@ jobs:
               dmd --version
               dub build --compiler=dmd --config=benchmark --build=release
               ver="$(dmd --version 2>&1 | head -n 1)"
-              bash benchmarks/run_pair.sh \
+              sh benchmarks/run_pair.sh \
                 --bin tgc-benchmark \
                 --job freebsd-x64-dmd \
                 --compiler dmd \
@@ -280,7 +281,7 @@ jobs:
               ldc2 --version
               dub build --compiler=ldc2 --config=benchmark --build=release
               ver="$(ldc2 --version 2>&1 | head -n 1)"
-              bash benchmarks/run_pair.sh \
+              sh benchmarks/run_pair.sh \
                 --bin tgc-benchmark \
                 --job freebsd-x64-ldc \
                 --compiler ldc \

@@ -44,6 +44,7 @@ struct Options
     string jobName;
     bool emulated = false;
     int threads = 4;
+    int stallMb = 0; // 0 = default (256 MiB on 64-bit, 64 MiB on 32-bit)
 }
 
 struct Stats
@@ -84,10 +85,14 @@ int main(string[] args)
     if (opt.compilerVersion.length == 0)
         opt.compilerVersion = detectCompilerVersion();
 
+    const stallBytes = opt.stallMb > 0
+        ? cast(size_t) opt.stallMb * 1024 * 1024
+        : defaultStallBytes();
+
     // Warmup, then measured passes for each workload.
     foreach (_; 0 .. opt.warmup)
     {
-        runStall();
+        runStall(stallBytes);
         runSingleThread();
         runParallel(opt.threads);
     }
@@ -101,7 +106,7 @@ int main(string[] args)
 
     foreach (i; 0 .. opt.passes)
     {
-        stalls ~= runStall();
+        stalls ~= runStall(stallBytes);
         singles ~= runSingleThread();
         parallels ~= runParallel(opt.threads);
         stderr.writefln("pass %d/%d  stall=%.2f ms  single=%.0f allocs/s (%.1f ms)  parallel=%.0f allocs/s (%.1f ms)",
@@ -150,11 +155,19 @@ void printHumanSummary(const ref Options opt, StallPass[] stalls, ThroughputPass
 // Fill a large pointer array (not a pointer-free int[]) so the collector
 // must scan every slot. Typed int arrays can be skipped as no-pointers,
 // which made earlier stall attempts look identical on both GCs.
-enum stallPtrBytes = size_t(256) * 1024 * 1024;
 enum stallRounds = 4;
 
-StallPass runStall()
+size_t defaultStallBytes()
 {
+    if ((void*).sizeof >= 8)
+        return size_t(256) * 1024 * 1024;
+    return size_t(64) * 1024 * 1024;
+}
+
+StallPass runStall(size_t stallPtrBytes)
+{
+    if (stallPtrBytes == 0)
+        stallPtrBytes = defaultStallBytes();
     shared bool workerStop = false;
     shared size_t workerCollections = 0;
 
@@ -366,6 +379,7 @@ string renderJson(const ref Options opt, StallPass[] stalls, ThroughputPass[] si
     buf.put(`  "warmup": ` ~ opt.warmup.to!string ~ ",\n");
     buf.put(`  "emulated": ` ~ (opt.emulated ? "true" : "false") ~ ",\n");
     buf.put(`  "threads": ` ~ opt.threads.to!string ~ ",\n");
+    buf.put(`  "stall_mb": ` ~ (opt.stallMb > 0 ? opt.stallMb.to!string : (defaultStallBytes() / (1024 * 1024)).to!string) ~ ",\n");
     buf.put(`  "benchmarks": [` ~ "\n");
 
     // 1. stall
@@ -588,6 +602,14 @@ bool parseArgs(string[] args, ref Options opt)
         case "emulated":
             opt.emulated = (val == "1" || val == "true" || val == "yes");
             break;
+        case "stall-mb":
+            opt.stallMb = val.to!int;
+            if (opt.stallMb < 1)
+            {
+                stderr.writeln("--stall-mb must be >= 1");
+                return false;
+            }
+            break;
         default:
             stderr.writefln("unknown option --%s", key);
             return false;
@@ -618,6 +640,8 @@ Options:
   --job NAME              CI job name
   --threads=N             Worker threads for the parallel benchmark (default 4)
   --emulated              Mark this run as emulated (docker/QEMU)
+  --stall-mb=N            Pointer-array heap size in MiB for the stall test
+                          (default: 256 on 64-bit, 64 on 32-bit)
   -h, --help              Show this help
 `);
 }
