@@ -1,3 +1,29 @@
+# CI matrix for tgc (DMD 2.112+ / LDC with pluggable GC, typically 1.42+).
+#
+# Tested in this workflow:
+#   Windows x64 and x86 (DMD + LDC via setup-dlang; LDC uses the official
+#     windows-multilib package). Windows arm64: no native LDC/DMD host
+#     package exists (LDC PR #4931 is still open), so the job installs
+#     the x64 multilib compiler (runs under Windows x64 emulation) and
+#     cross-compiles with -mtriple=aarch64-windows-msvc, then runs the
+#     ARM64 test binaries natively.
+#   macOS arm64 (DMD + LDC). Intel macos-13 runners are not used.
+#   Linux x64 (DMD + LDC), Linux arm64 (LDC only; no official DMD
+#     aarch64 package), Linux x86 (DMD --arch=x86 natively with
+#     gcc-multilib, plus LDC from debian:testing i386), Linux armhf and
+#     riscv64 (Debian testing LDC 1.43 under qemu-user).
+#   FreeBSD x64 (pkg lang/ldc 1.43 + official DMD freebsd-64 tarball).
+#
+# Not tested (no new-enough compiler, or no usable runner):
+#   FreeBSD i386 / aarch64 / riscv64: vmactions/freebsd-vm can boot
+#     aarch64 and riscv64 (not i386), but lang/ldc is ONLY_FOR_ARCHS
+#     amd64/powerpc64* and LDC/DMD publish no those-arch FreeBSD
+#     tarballs.
+#   Linux aarch64 DMD: no official package.
+#
+# Responsiveness demo and the 250ms stall unittest run on native
+# runners only. Emulated Debian/QEMU jobs use the unittest-smoke
+# configs so host-scheduling noise cannot fail the timing assert.
 name: CI
 
 on:
@@ -7,45 +33,183 @@ on:
 
 jobs:
   test:
-    name: dub test (${{ matrix.compiler }})
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        compiler:
-          - ldc-latest
-          - dmd-latest
+        include:
+          - name: linux-x64 ldc
+            os: ubuntu-latest
+            compiler: ldc-latest
+            demo: true
+          - name: linux-x64 dmd
+            os: ubuntu-latest
+            compiler: dmd-latest
+            demo: true
+          - name: linux-arm64 ldc
+            os: ubuntu-24.04-arm
+            compiler: ldc-latest
+            demo: true
+          - name: linux-x86 dmd
+            os: ubuntu-latest
+            compiler: dmd-latest
+            arch_args: --arch=x86
+            packages: gcc-multilib libc6-dev-i386
+          - name: macos-arm64 ldc
+            os: macos-latest
+            compiler: ldc-latest
+            demo: true
+          - name: macos-arm64 dmd
+            os: macos-latest
+            compiler: dmd-latest
+            demo: true
+          - name: windows-x64 ldc
+            os: windows-latest
+            compiler: ldc-latest
+            demo: true
+          - name: windows-x64 dmd
+            os: windows-latest
+            compiler: dmd-latest
+            demo: true
+          - name: windows-x86 ldc
+            os: windows-latest
+            compiler: ldc-latest
+            arch_args: --arch=x86
+          - name: windows-x86 dmd
+            os: windows-latest
+            compiler: dmd-latest
+            arch_args: --arch=x86
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - name: Install 32-bit C toolchain
+        if: ${{ matrix.packages }}
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
 
       - uses: dlang-community/setup-dlang@v2
         with:
           compiler: ${{ matrix.compiler }}
 
       - name: Unit tests (Tgc_default)
-        run: dub test -- -v
+        run: dub test ${{ matrix.arch_args }} -- -v
 
       - name: Unit tests (--DRT-gcopt=gc:tgc)
-        run: dub test --config=unittest-rtflag -- --DRT-gcopt=gc:tgc -v
-
-  responsiveness-demo:
-    name: responsiveness demo (${{ matrix.compiler }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        compiler:
-          - ldc-latest
-          - dmd-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dlang-community/setup-dlang@v2
-        with:
-          compiler: ${{ matrix.compiler }}
+        run: dub test --config=unittest-rtflag ${{ matrix.arch_args }} -- --DRT-gcopt=gc:tgc -v
 
       - name: Run responsiveness demo (Tgc_default)
+        if: matrix.demo
         run: dub run --config=responsiveness-demo --build=release
 
       - name: Run responsiveness demo (runtime flag)
+        if: matrix.demo
         run: dub run --config=responsiveness-demo-rtflag --build=release -- --DRT-gcopt=gc:tgc
+
+  windows-arm64:
+    name: windows-arm64 ldc
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ldc-latest
+
+      - name: Unit tests (ARM64, Tgc_default and rtflag)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe",
+            "$env:ProgramFiles\Microsoft Visual Studio\Installer\vswhere.exe"
+          )
+          $vswhere = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $vswhere) { throw 'vswhere.exe not found on windows-11-arm runner' }
+          $vsdev = & $vswhere -latest -products * -find '**/VsDevCmd.bat' | Select-Object -First 1
+          if (-not $vsdev) { throw 'VsDevCmd.bat not found' }
+          $script = @"
+          call `"$vsdev`" -arch=arm64 -host_arch=amd64
+          if errorlevel 1 exit /b 1
+          dub test --compiler=ldmd2 --arch=aarch64 -- -v
+          if errorlevel 1 exit /b 1
+          dub test --compiler=ldmd2 --config=unittest-rtflag --arch=aarch64 -- --DRT-gcopt=gc:tgc -v
+          "@
+          $scriptPath = Join-Path $env:RUNNER_TEMP 'tgc-win-arm64.cmd'
+          [IO.File]::WriteAllText($scriptPath, $script.Trim(), (New-Object System.Text.UTF8Encoding $false))
+          cmd /c $scriptPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  linux-debian-foreign:
+    name: linux-${{ matrix.name }} ldc (debian testing)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86
+            platform: linux/386
+          - name: armhf
+            platform: linux/arm/v7
+          - name: riscv64
+            platform: linux/riscv64
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: 386,arm,riscv64
+
+      - name: Unit tests (smoke, Tgc_default and rtflag)
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} \
+            -v "$PWD":/src -w /src debian:testing-slim \
+            bash -lc '
+              set -eux
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends ldc dub gcc libc6-dev
+              ldc2 --version
+              dub --version
+              dub test --compiler=ldc2 --config=unittest-smoke -- -v
+              dub test --compiler=ldc2 --config=unittest-smoke-rtflag -- --DRT-gcopt=gc:tgc -v
+            '
+
+  freebsd:
+    name: freebsd-x64 ${{ matrix.compiler }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [ldc, dmd]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test in FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14"
+          arch: x86_64
+          copyback: false
+          prepare: |
+            set -eux
+            pkg install -y ldc dub ca_root_nss
+          run: |
+            set -eux
+            if [ "${{ matrix.compiler }}" = "dmd" ]; then
+              VER=$(fetch -qo - https://downloads.dlang.org/releases/LATEST)
+              fetch -o /tmp/dmd.tar.xz "https://downloads.dlang.org/releases/2.x/${VER}/dmd.${VER}.freebsd-64.tar.xz"
+              mkdir -p /tmp/dmd
+              tar -C /tmp/dmd -xf /tmp/dmd.tar.xz
+              export PATH="/tmp/dmd/dmd2/freebsd/bin64:$PATH"
+              dmd --version
+              dub test --compiler=dmd -- -v
+              dub test --compiler=dmd --config=unittest-rtflag -- --DRT-gcopt=gc:tgc -v
+            else
+              ldc2 --version
+              dub test --compiler=ldc2 -- -v
+              dub test --compiler=ldc2 --config=unittest-rtflag -- --DRT-gcopt=gc:tgc -v
+            fi

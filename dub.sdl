@@ -24,6 +24,19 @@ configuration "unittest-rtflag" {
     sourcePaths "source" "test"
 }
 
+configuration "unittest-smoke" {
+    targetType "library"
+    sourcePaths "source"
+    sourceFiles "test/tgc_smoke.d"
+    versions "Tgc_default"
+}
+
+configuration "unittest-smoke-rtflag" {
+    targetType "library"
+    sourcePaths "source"
+    sourceFiles "test/tgc_smoke.d"
+}
+
 configuration "responsiveness-demo" {
     targetType "executable"
     targetName "tgc-responsiveness-demo"
