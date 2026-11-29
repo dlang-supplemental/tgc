@@ -7,7 +7,7 @@
 #     the x64 multilib compiler (runs under Windows x64 emulation) and
 #     cross-compiles with -mtriple=aarch64-windows-msvc, then runs the
 #     ARM64 test binaries natively.
-#   macOS arm64 (DMD + LDC). Intel macos-13 runners are not used.
+#   macOS arm64 (LDC only; official DMD has no macOS arm64 package). Intel macos-13 runners are not used.
 #   Linux x64 (DMD + LDC), Linux arm64 (LDC only; no official DMD
 #     aarch64 package), Linux x86 (DMD --arch=x86 natively with
 #     gcc-multilib, plus LDC from debian:testing i386), Linux armhf and
@@ -20,6 +20,11 @@
 #     amd64/powerpc64* and LDC/DMD publish no those-arch FreeBSD
 #     tarballs.
 #   Linux aarch64 DMD: no official package.
+#   macOS arm64 DMD: official DMD is still an x86_64 toolchain (dlang
+#     install.sh says there is no macOS aarch64 DMD build). dub/dmd
+#     defaulted to x86_64 and the native arm64 linker rejected
+#     libphobos2.a ("64-bit mach-o member not 8-byte aligned").
+#     macOS arm64 is covered by LDC.
 #
 # Responsiveness demo and the 250ms stall unittest run on native
 # runners only. Emulated Debian/QEMU jobs use the unittest-smoke
@@ -60,10 +65,6 @@ jobs:
           - name: macos-arm64 ldc
             os: macos-latest
             compiler: ldc-latest
-            demo: true
-          - name: macos-arm64 dmd
-            os: macos-latest
-            compiler: dmd-latest
             demo: true
           - name: windows-x64 ldc
             os: windows-latest
@@ -132,9 +133,9 @@ jobs:
           $script = @"
           call `"$vsdev`" -arch=arm64 -host_arch=amd64
           if errorlevel 1 exit /b 1
-          dub test --compiler=ldmd2 --arch=aarch64 -- -v
+          dub test --compiler=ldmd2 --arch=aarch64-windows-msvc -- -v
           if errorlevel 1 exit /b 1
-          dub test --compiler=ldmd2 --config=unittest-rtflag --arch=aarch64 -- --DRT-gcopt=gc:tgc -v
+          dub test --compiler=ldmd2 --config=unittest-rtflag --arch=aarch64-windows-msvc -- --DRT-gcopt=gc:tgc -v
           "@
           $scriptPath = Join-Path $env:RUNNER_TEMP 'tgc-win-arm64.cmd'
           [IO.File]::WriteAllText($scriptPath, $script.Trim(), (New-Object System.Text.UTF8Encoding $false))
