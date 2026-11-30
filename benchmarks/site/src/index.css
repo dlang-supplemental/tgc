@@ -1,0 +1,248 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 38 28% 95%;
+    --foreground: 24 10% 10%;
+    --card: 43 100% 99%;
+    --card-foreground: 24 10% 10%;
+    --popover: 43 100% 99%;
+    --popover-foreground: 24 10% 10%;
+    --primary: 212 55% 26%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 37 25% 91%;
+    --secondary-foreground: 24 10% 10%;
+    --muted: 37 25% 91%;
+    --muted-foreground: 30 6% 32%;
+    --accent: 36 24% 83%;
+    --accent-foreground: 24 10% 10%;
+    --destructive: 0 72% 45%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 35 23% 85%;
+    --input: 35 31% 36%;
+    --ring: 211 54% 31%;
+    --info: 210 29% 95%;
+    --info-foreground: 212 24% 22%;
+    --warning: 45 54% 90%;
+    --warning-foreground: 45 67% 22%;
+    --radius: 0.5rem;
+
+    /* Domain-specific palette (colorblind-safe cobalt vs ochre vs violet) */
+    --tgc: #0b5cab;
+    --tgc-bg: #0d549c;
+    --cons: #8a4b00;
+    --cons-bg: #7a4200;
+    --cmp: #5a4fcf;
+    --cmp-bg: #4a3fb8;
+    --link: #1e4b7a;
+    --link-hover: #123152;
+    --bar-track: #ebe4d9;
+    --caveat-bg: #f4edd8;
+    --caveat-line: #b0984c;
+    --caveat-ink: #5c4a12;
+    --header-bg: #1c1917;
+    --header-fg: #faf7f2;
+    --header-muted: #d6d3d1;
+    --header-link: #93c5fd;
+    --header-link-hover: #cde5ff;
+    --controls-bg: rgba(247, 244, 239, 0.96);
+    color-scheme: light;
+  }
+
+  .dark,
+  [data-kb-theme="dark"] {
+    --background: 223 14% 10%;
+    --foreground: 38 22% 90%;
+    --card: 222 13% 15%;
+    --card-foreground: 38 22% 90%;
+    --popover: 222 13% 15%;
+    --popover-foreground: 38 22% 90%;
+    --primary: 210 68% 88%;
+    --primary-foreground: 213 57% 15%;
+    --secondary: 220 12% 20%;
+    --secondary-foreground: 38 22% 90%;
+    --muted: 220 12% 20%;
+    --muted-foreground: 36 8% 70%;
+    --accent: 218 12% 28%;
+    --accent-foreground: 38 22% 94%;
+    --destructive: 0 62% 45%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 222 10% 26%;
+    --input: 220 10% 54%;
+    --ring: 211 58% 71%;
+    --info: 214 14% 19%;
+    --info-foreground: 212 24% 87%;
+    --warning: 46 29% 18%;
+    --warning-foreground: 46 66% 82%;
+
+    --tgc: #8bb8ea;
+    --tgc-bg: #1565c0;
+    --cons: #e5a64d;
+    --cons-bg: #9a5500;
+    --cmp: #b2a6f2;
+    --cmp-bg: #584cc4;
+    --link: #8bb8ea;
+    --link-hover: #bed9f7;
+    --bar-track: #32363f;
+    --caveat-bg: #3a3420;
+    --caveat-line: #8a7a3e;
+    --caveat-ink: #f0e2b0;
+    --header-bg: #101217;
+    --header-fg: #f3efe8;
+    --header-muted: #c4c0ba;
+    --header-link: #9ec9ff;
+    --header-link-hover: #cde5ff;
+    --controls-bg: rgba(22, 24, 29, 0.96);
+    color-scheme: dark;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply min-h-svh bg-background text-foreground antialiased;
+    font-family: ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+    font-feature-settings: "rlig" 1, "calt" 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+.tgc-link {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.tgc-link:hover,
+.tgc-link:focus-visible {
+  color: var(--link-hover);
+}
+
+.tgc-header {
+  background: var(--header-bg);
+  color: var(--header-fg);
+}
+.tgc-header-muted {
+  color: var(--header-muted);
+}
+.tgc-header a {
+  color: var(--header-link);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.tgc-header a:hover,
+.tgc-header a:focus-visible {
+  color: var(--header-link-hover);
+}
+
+.tgc-controls {
+  background: var(--controls-bg);
+}
+
+.text-tgc {
+  color: var(--tgc);
+}
+.text-cons {
+  color: var(--cons);
+}
+.text-cmp {
+  color: var(--cmp);
+}
+.bg-tgc-bar {
+  background-color: var(--tgc-bg);
+}
+.bg-cons-bar {
+  background-color: var(--cons-bg);
+}
+.bg-cmp-bar {
+  background-color: var(--cmp-bg);
+}
+.bg-bar-track {
+  background-color: var(--bar-track);
+}
+
+.bar-caveat-stripe {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 3px,
+    rgba(255, 255, 255, 0.3) 3px,
+    rgba(255, 255, 255, 0.3) 5px
+  );
+}
+
+.bar-pair-caveat {
+  border-style: dashed;
+  border-color: var(--caveat-line);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 10px,
+    color-mix(in srgb, var(--caveat-bg) 55%, transparent) 10px,
+    color-mix(in srgb, var(--caveat-bg) 55%, transparent) 12px
+  );
+}
+
+.caveat-section {
+  outline: 1px dashed var(--caveat-line);
+}
+
+.caveat-callout {
+  background: var(--caveat-bg);
+  border: 1px dashed var(--caveat-line);
+  color: var(--caveat-ink);
+}
+
+.caveat-pill {
+  border: 1px solid var(--caveat-line);
+  background: hsl(var(--card));
+  color: var(--caveat-ink);
+}
+
+/* Responsive bar row: 4-column grid on desktop/tablet, clean 2-row stack on narrow viewports */
+.bar-row-grid {
+  display: grid;
+  grid-template-columns: 9.8rem minmax(0, 1fr) auto minmax(7.6rem, 9.4rem);
+  align-items: center;
+  gap: 0.45rem;
+}
+
+@media (max-width: 800px) {
+  .bar-row-grid {
+    grid-template-columns: 8.8rem minmax(0, 1fr) auto minmax(6.8rem, 8.6rem);
+  }
+}
+
+@media (max-width: 680px) {
+  .bar-row-grid {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "who ratio"
+      "track val";
+    row-gap: 0.2rem;
+  }
+  .bar-row-grid .bar-who {
+    grid-area: who;
+  }
+  .bar-row-grid .bar-ratio {
+    grid-area: ratio;
+    text-align: right;
+  }
+  .bar-row-grid .bar-track {
+    grid-area: track;
+  }
+  .bar-row-grid .bar-val {
+    grid-area: val;
+  }
+}
