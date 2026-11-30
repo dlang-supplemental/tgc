@@ -7,7 +7,7 @@
       "release_tag": "v0.2.0",
       "release_url": "https://github.com/dlang-supplemental/tgc/releases/tag/v0.2.0",
       "changelog_url": "https://github.com/dlang-supplemental/tgc/blob/main/CHANGELOG.adoc#changelog-v0.2.0",
-      "summary": "Per-thread OS-backed size-class pools (4 KiB pages, 16–2048 byte classes, 1 MiB minimum pool on 64-bit), mark-stack + bitmap linear marking, and in-place APPENDABLE array growth."
+      "summary": "Per-thread OS-backed size-class pools (4 KiB pages, 16–2048 byte classes, 1 MiB minimum pool on 64-bit), mark-stack + bitmap linear marking, in-place APPENDABLE array growth, and partitioned shared regions: heaps shared by member threads, whose collection parks only those members (std.concurrency via tgc.concurrency)."
     },
     {
       "id": "v0.1.2",

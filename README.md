@@ -35,13 +35,56 @@ extern(C) __gshared rt_options = ["gcopt=gc:tgc"];
 | Link-time default | `versions "Tgc_default"` in your app or use config `unittest` / `responsiveness-demo` | `./your-app` (no extra flags) |
 | Runtime flag | No `Tgc_default`; still `import tgc.gcobj;` | `./your-app --DRT-gcopt=gc:tgc` |
 
+## Shared regions
+
+Private heaps never pause each other, but a block is only kept alive by the thread that allocated it. To share GC data between threads, put it in a **region**: a heap shared by an explicit set of member threads. Collecting a region pauses only its members (for well under a millisecond in the tests); non-member threads, and every private heap, keep running. This is Phase 2 of the design (partitioned shared regions, many-to-many).
+
+```d
+import tgc;   // tgc.gcobj + tgc.region
+
+auto frames = Region.create();
+frames.attach();                       // on every thread that touches the data
+auto buf = frames.make!(ubyte[])(4096);
+{
+    auto s = frames.enter();           // every `new` on this thread goes to the region
+    queue ~= new Frame(buf);
+}
+frames.collect();                      // pauses members only
+```
+
+| API | What it does |
+| --- | --- |
+| `Region.create()` | New region (invalid, id 0, when tgc is not active) |
+| `attach()` / `detach()` / `isAttached()` | Join or leave on the calling thread; members' stacks, registers, TLS and private heaps are the region's roots |
+| `enter()` | Scope that routes the calling thread's allocations into the region (joins if needed; nests) |
+| `useAsDefault()` | Join and route all of the thread's allocations into the region for the rest of its life |
+| `make!T(args)`, `dup`, `idup`, `malloc` | Allocate directly in the region |
+| `collect()` | Collect the region; parks only member threads |
+| `owns(p)`, `regionOf(p)`, `stats()` | Ownership and counters (used/mapped bytes, members, collections, last/max member pause) |
+
+Collections triggered by allocation pressure in a region also park only its members. A thread that exits leaves its regions; region blocks it created stay alive while another member references them.
+
+**`std.concurrency`:** a message is allocated by the sender and read by the receiver, and Phobos recycles message nodes through one process-wide free list. So every thread that sends or receives must allocate in the same region, `messagingRegion()`:
+
+```d
+import std.concurrency, tgc.concurrency;
+
+auto tid = spawnMessaging(&worker);   // worker joins messagingRegion() for life
+auto s = enterMessaging();            // owner's allocations (its messages) go there too
+tid.send(42);
+auto reply = receiveOnly!string();
+GC.collect();                         // safe on either side, also after the worker exits
+```
+
+`spawnInRegion(region, fn, args)` does the same for any region. Plain `spawn` + `send` without these helpers is not safe under tgc: it would need a druntime/Phobos hook that allocates mailbox nodes and payloads in a region shared by sender and receiver.
+
 ## Test and responsiveness check
 
 ```powershell
 dub test
 ```
 
-Runs smoke (`test/tgc_smoke.d`) and responsiveness (`test/tgc_responsiveness.d`) unittests with `Tgc_default`.
+Runs smoke, correctness, region (`test/tgc_regions.d`) and responsiveness (`test/tgc_responsiveness.d`) unittests with `Tgc_default`.
 
 Runtime-flag selection (same tests, no `Tgc_default`):
 
@@ -88,10 +131,13 @@ Each version keeps its own CI report at `https://dlang-supplemental.github.io/tg
 
 ## Requirements
 
-* DMD 2.112+ or LDC with pluggable GC + `registerGCFactory` thread init hook (same era as SymGC integration).
-* A block belongs to the thread that allocated it, and only that thread's roots keep it alive. Before handing a GC pointer to another thread, pin it with `GC.addRoot` (global roots are scanned by every heap) or keep a reference on the owning thread until the receiver is done.
-* `std.concurrency` message passing is not safe under tgc yet: message nodes are allocated on the sender's heap but only referenced from the receiver's mailbox.
-* `GC.free` of another thread's block is deferred to the owner's next collection. When a thread exits, its heap is handed to the main thread's heap, which finalizes and reclaims what is unreachable.
+* DMD 2.112+ (tested with DMD 2.114.0) or LDC (tested with LDC 1.42.0) with pluggable GC + `registerGCFactory` thread init hook (same era as SymGC integration).
+* A private block belongs to the thread that allocated it, and only that thread's roots keep it alive. To hand data to another thread, allocate it in a region both threads joined (see [Shared regions](#shared-regions)), or pin it with `GC.addRoot`.
+* Region blocks do not keep private blocks alive, and blocks of one region do not keep another region's blocks alive. Build shared data inside `enter()` (or with `make` / `dup`). A thread that is not a member must not hold region pointers.
+* `std.concurrency` is safe only through `tgc.concurrency` (`spawnMessaging`, `enterMessaging`, `messagingRegion`); see [Shared regions](#shared-regions).
+* A region collection scans its members' whole private heaps conservatively, so its pause grows with members' private heap size. Regions are never destroyed (empty pools are released by `GC.minimize`).
+* Selective suspension uses druntime internals (`core.thread.osthread` suspend/resume, `suspendCount` on Posix, the thread list lock and list heads). A druntime with a public per-thread suspend API would remove that dependency.
+* `GC.free` of another thread's private block is deferred to the owner's next collection. When a thread exits, its heap is handed to the main thread's heap, which finalizes and reclaims what is unreachable.
 * Upstream prototype: [dlang/dmd#23514](https://github.com/dlang/dmd/pull/23514)
 
 ## Learn the code

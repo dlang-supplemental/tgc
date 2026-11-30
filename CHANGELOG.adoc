@@ -15,6 +15,17 @@
 * New `test/tgc_correctness.d` (17 tests) and `benchmarks/micro.d` (`microbench` DUB config).
 * The responsiveness demo exits non-zero on FAIL and keeps the worker busy until enough main-thread ticks are sampled (capped at 10 extra seconds).
 
+=== Shared regions (Phase 2)
+
+* New `tgc.region`: `Region.create`, `attach` / `detach`, `enter()` scopes and `useAsDefault()` that route a thread's allocations into a region, `make` / `dup` / `idup` / `malloc`, `collect`, `owns`, `regionOf`, and `stats` (including last and max member pause). A region is a heap shared by its member threads; collecting it, explicitly or under allocation pressure, parks only those members, and non-members keep running. Members' stacks, registers, TLS, private heaps, and suspended fibers are its roots.
+* New `tgc.concurrency`: `messagingRegion`, `enterMessaging`, `spawnMessaging`, `spawnInRegion`. `std.concurrency` `spawn` / `send` / `receiveOnly` with `GC.collect` on either side, including after the worker exits, works when every messaging thread uses the shared messaging region.
+* C API matching the dmd fork's names: `_d_tgc_region_create`, `_attach`, `_detach`, `_collect`, `_malloc`, plus `_is_attached`, `_enter`, `_leave`, `_of`, `_stats`, and `_d_tgc_version`.
+* Thread-local allocation and collection are unchanged: no stop-the-world, and no lock on the allocation fast path. A per-heap spin lock only guards pool registration, so a region collection can read member heaps safely.
+* Fixed: druntime `Thread` objects (linked only through druntime's intrusive thread list) are now marked by every collection. Before, a spawned thread's `Thread` object could be freed while the thread ran.
+* Fixed: when the main heap adopts an exited thread's heap, empty pools beyond two spares are unmapped, so mapped memory no longer grows with thread churn.
+* Builds with DMD 2.114 (new block-metadata API) as well as LDC 1.42; `GC.malloc` alignment bits are honoured, including page-aligned large blocks.
+* New `test/tgc_regions.d`: region membership, survival and reclamation, `enter` nesting with appends and realloc, handoffs main to worker and worker to main (surviving worker exit), a pointer held only on a parked member's stack, private-heap roots, a 600-message `std.concurrency` echo, four chattering workers, and a check that a non-member thread is not paused.
+
 === Versioned benchmark pages
 
 * Each version's CI report is published under `/v<version>/`; the site root shows the latest and `versions.html` lists every version. The v0.1.2 report is frozen in `benchmarks/history/v0.1.2/`. Local before/after numbers are in `benchmarks/history/README.adoc`.

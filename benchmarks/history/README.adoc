@@ -47,3 +47,38 @@ Host: Ryzen 7 5700G, Windows 11 Pro, 64 GB. LDC 1.42.0 (front end 2.112.1, LLVM 
 |===
 
 Single-thread throughput is still below the conservative GC: its timed region includes `GC.collect()` reclaiming (and unmapping) the large array left by the previous stall test's exited worker thread, which the conservative GC keeps mapped.
+
+=== The 256 MiB carry-over in `single_thread_throughput`
+
+`bench.d` runs the stall test first. Its worker allocates `new void*[](32 * 1024 * 1024)` (256 MiB on 64-bit, touched) in its private heap, collects four times, and exits. Under tgc the exited heap is handed to the main thread, and the next main-thread `GC.collect()` is the first one inside the timed `single_thread_throughput` region. It finds the array unreachable and unmaps its dedicated pool. Measured separately with the same allocation pattern:
+
+[cols="2,1,1"]
+|===
+| |Windows (VirtualFree) |Linux box (munmap)
+
+|First main `GC.collect()` after the worker exits |19–30 ms |≈13–18 ms
+|Unmapping the touched 256 MiB pool alone |19–23 ms |≈9 ms
+|The next `GC.collect()` |≈0.05 ms |≈0.03 ms
+|===
+
+So about 20–25 ms of tgc's single-thread wall time on Windows is the OS returning memory the previous test left behind, not allocation work. The conservative GC keeps that memory mapped, so it does not pay this inside the timed region. Reports should flag the single-thread row as including this carry-over.
+
+== v0.2.0 shared regions vs v0.2.0 without them, local Windows run (2026-11-29)
+
+Same host and LDC 1.42.0 `--build=release`. "Before" is commit f689624 (pools, no regions); "after" adds shared regions. Runs alternated: three after, two before, five passes each. Ranges are the per-run medians.
+
+[cols="2,1,1"]
+|===
+|Metric |Before |After (regions)
+
+|Worst main-thread stall |1.17–1.19 ms |1.12–1.18 ms
+|Single-thread allocation (wall) |21.9–23.5 ms |17.0–23.1 ms
+|Parallel allocation, 4 threads |77–103 M allocs/s |104–124 M allocs/s
+|Allocate 32 B / 64 B |14.0 / 15.8 ns |13.5 / 17.0 ns
+|`GC.collect()`, 20,000 live |0.234 ms |0.236 ms
+|`GC.sizeOf` |9.0 ns |5.7 ns
+|20,000 `~=` appends |0.21 ms |0.23 ms
+|Responsiveness worst tick (micro) |1.03 ms |1.01 ms
+|===
+
+Region pauses (scratch probe, Windows, 2 s of continuous region collections by one worker): member threads parked for at most 0.50–0.57 ms (LDC) and 0.55–0.75 ms (DMD 2.114). The worst extra tick on a non-member main thread was 0.15–0.26 ms; on a member main thread, 0.41–0.52 ms. A `std.concurrency` round trip through the messaging region took about 20 µs.
