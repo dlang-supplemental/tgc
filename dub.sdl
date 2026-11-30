@@ -58,3 +58,10 @@ configuration "benchmark" {
     mainSourceFile "benchmarks/bench.d"
     sourcePaths "source"
 }
+
+configuration "microbench" {
+    targetType "executable"
+    targetName "tgc-microbench"
+    mainSourceFile "benchmarks/micro.d"
+    sourcePaths "source"
+}

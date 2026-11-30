@@ -3,6 +3,7 @@ tgc-test-*
 /tgc
 /tgc-responsiveness-demo
 /tgc-benchmark
+/tgc-microbench
 /bench-out/
 /site/
 *.exe
