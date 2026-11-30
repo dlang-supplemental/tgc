@@ -6,9 +6,11 @@ Layout of the published site:
   /                 latest report (index.html + results.json), unchanged URLs
   /<version>/       frozen report for each tgc version (e.g. /v0.1.2/)
   /versions.html    list of every version's report
+  /versions.json    metadata + per-version summaries for the compare toggle
 
 Reports for earlier versions are committed under benchmarks/history/<version>/
-and copied into the site unless the current run already produced that version.
+and re-rendered from their results.json so every page gets the same compare
+toggle, scale tabs, and release/changelog metadata.
 """
 
 from __future__ import annotations
@@ -20,12 +22,24 @@ import shutil
 import sys
 from pathlib import Path
 
+import render_report as rr
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--site", required=True, type=Path, help="Site directory holding the latest report")
     p.add_argument("--history", required=True, type=Path, help="Directory of frozen per-version reports")
     p.add_argument("--current", required=True, help="Version of the latest report, e.g. v0.2.0")
+    p.add_argument(
+        "--meta",
+        type=Path,
+        help="Catalog of release/changelog/summary metadata (default: <history>/versions.json)",
+    )
+    p.add_argument(
+        "--update-history",
+        action="store_true",
+        help="Also rewrite history/<version>/index.html so the repo snapshot matches the site",
+    )
     return p.parse_args()
 
 
@@ -36,75 +50,221 @@ def version_key(name: str) -> tuple:
     return tuple(parts)
 
 
-def main() -> int:
-    args = parse_args()
-    site: Path = args.site
-    if not (site / "index.html").exists():
-        print(f"{site}/index.html missing; render the latest report first", file=sys.stderr)
-        return 1
+def collect_version_dirs(site: Path, history: Path, current: str) -> dict[str, Path]:
+    """Map version id -> results.json parent, preferring the current site copy."""
+    found: dict[str, Path] = {}
+    if history.exists():
+        for src in sorted(history.iterdir()):
+            if src.is_dir() and src.name.startswith("v") and (src / "results.json").exists():
+                found[src.name] = src
+    current_dir = site / current
+    if (current_dir / "results.json").exists():
+        found[current] = current_dir
+    elif (site / "results.json").exists():
+        found[current] = site
+    return found
 
-    current_dir = site / args.current
+
+def copy_current_results(site: Path, current: str) -> Path:
+    current_dir = site / current
     current_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(site / "results.json", current_dir / "results.json")
-    # The copy sits one level down, so point its "All versions" link up.
-    page = (site / "index.html").read_text(encoding="utf-8")
-    page = page.replace('href="versions.html"', 'href="../versions.html"')
-    (current_dir / "index.html").write_text(page, encoding="utf-8", newline="\n")
+    src = site / "results.json"
+    if not src.exists():
+        raise FileNotFoundError(f"{src} missing; render the latest report first")
+    if src.resolve() != (current_dir / "results.json").resolve():
+        shutil.copy2(src, current_dir / "results.json")
+    return current_dir
 
-    if args.history.exists():
-        for src in sorted(args.history.iterdir()):
-            if not src.is_dir() or src.name == args.current:
-                continue
-            dst = site / src.name
-            if dst.exists():
-                shutil.rmtree(dst)
-            shutil.copytree(src, dst)
 
+def copy_history_results(site: Path, history: Path, current: str) -> None:
+    if not history.exists():
+        return
+    for src in sorted(history.iterdir()):
+        if not src.is_dir() or not src.name.startswith("v") or src.name == current:
+            continue
+        if not (src / "results.json").exists():
+            continue
+        dst = site / src.name
+        dst.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src / "results.json", dst / "results.json")
+
+
+def render_versions_html(versions: list[dict], current: str) -> str:
     rows = []
-    versions = sorted((d for d in site.iterdir() if d.is_dir() and d.name.startswith("v")),
-                      key=lambda d: version_key(d.name), reverse=True)
-    for d in versions:
-        generated = commit = ""
-        rj = d / "results.json"
-        if rj.exists():
-            try:
-                data = json.loads(rj.read_text(encoding="utf-8"))
-                generated = data.get("generated_at", "")
-                commit = (data.get("commit") or "")[:7]
-            except (OSError, json.JSONDecodeError):
-                pass
-        latest = " (latest)" if d.name == args.current else ""
-        rows.append(
-            f'<tr><td><a href="{html.escape(d.name)}/">{html.escape(d.name)}</a>{latest}</td>'
-            f"<td><code>{html.escape(commit)}</code></td><td>{html.escape(generated)}</td>"
-            f'<td><a href="{html.escape(d.name)}/results.json">results.json</a></td></tr>'
+    for entry in versions:
+        name = entry["id"]
+        latest = " (latest)" if name == current else ""
+        tag = entry.get("release_tag") or name
+        release_url = entry.get("release_url") or ""
+        changelog_url = entry.get("changelog_url") or ""
+        if release_url:
+            tag_html = f'<a href="{html.escape(release_url, quote=True)}"><code>{html.escape(tag)}</code></a>'
+        else:
+            tag_html = f"<code>{html.escape(tag)}</code>"
+        changelog = (
+            f'<a href="{html.escape(changelog_url, quote=True)}">changelog</a>'
+            if changelog_url
+            else "—"
         )
-
-    page = f"""<!doctype html>
+        summary = html.escape(entry.get("summary") or "")
+        commit = (entry.get("commit") or "")[:7]
+        generated = entry.get("generated_at") or ""
+        rows.append(
+            "<tr>"
+            f'<td><a href="{html.escape(name)}/">{html.escape(name)}</a>{latest}</td>'
+            f"<td>{tag_html}</td>"
+            f"<td>{changelog}</td>"
+            f"<td><code>{html.escape(commit)}</code></td>"
+            f"<td>{html.escape(generated)}</td>"
+            f"<td>{summary}</td>"
+            f'<td><a href="{html.escape(name)}/results.json">results.json</a></td>'
+            "</tr>"
+        )
+    return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tgc benchmark reports by version</title>
 <style>
-body {{ font-family: system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }}
-table {{ border-collapse: collapse; width: 100%; }}
-th, td {{ text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #ddd; }}
+:root {{ --ink:#1c1917; --muted:#57534e; --bg:#f7f4ef; --card:#fffdf8; --line:#e7e0d6; --accent:#1d4e89; }}
+* {{ box-sizing: border-box; }}
+body {{
+  margin: 0;
+  color: var(--ink);
+  background: var(--bg);
+  font: 16px/1.5 ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+}}
+.wrap {{ max-width: 72rem; margin: 2rem auto; padding: 0 1.25rem 3rem; }}
+h1 {{ letter-spacing: -0.02em; }}
+a {{ color: var(--accent); }}
+.table-wrap {{ overflow-x: auto; }}
+table {{ border-collapse: collapse; width: 100%; background: var(--card); border: 1px solid var(--line); }}
+th, td {{ text-align: left; padding: 0.5rem 0.65rem; border-bottom: 1px solid var(--line); vertical-align: top; }}
+thead th {{ background: #f3efe8; }}
+td:nth-child(6) {{ font-size: 0.92rem; }}
 </style>
 </head>
 <body>
+<div class="wrap">
 <h1>tgc benchmark reports by version</h1>
 <p>Each version keeps its own report, so a new run never overwrites an earlier one.
-The <a href="./">latest report</a> is also served at the site root.</p>
-<table>
-<thead><tr><th>Version</th><th>Commit</th><th>Generated (UTC)</th><th>Raw data</th></tr></thead>
+The <a href="./">latest report</a> is also served at the site root.
+Every page can compare itself with another saved version and switch between per-item and section-normalized bar scales.</p>
+<div class="table-wrap"><table>
+<thead><tr>
+  <th>Version</th><th>Release tag</th><th>Changelog</th><th>Commit</th>
+  <th>Generated (UTC)</th><th>What changed</th><th>Raw data</th>
+</tr></thead>
 <tbody>{''.join(rows)}</tbody>
-</table>
+</table></div>
+</div>
 </body>
 </html>
 """
-    (site / "versions.html").write_text(page, encoding="utf-8", newline="\n")
-    print(f"wrote {site / 'versions.html'} ({len(rows)} versions)")
+
+
+def main() -> int:
+    args = parse_args()
+    site: Path = args.site
+    if not (site / "index.html").exists() and not (site / "results.json").exists():
+        print(f"{site}/index.html or results.json missing; render the latest report first", file=sys.stderr)
+        return 1
+
+    current = args.current
+    if not current.startswith("v"):
+        current = "v" + current.lstrip("v")
+
+    try:
+        copy_current_results(site, current)
+    except FileNotFoundError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    copy_history_results(site, args.history, current)
+    rr.ensure_version_field(site / "results.json", current)
+    rr.ensure_version_field(site / current / "results.json", current)
+
+    meta_path = args.meta or (args.history / "versions.json")
+    catalog = rr.load_meta_catalog(meta_path)
+
+    sources = collect_version_dirs(site, args.history, current)
+    summaries: list[dict] = []
+    for name in sorted(sources, key=version_key, reverse=True):
+        src = sources[name]
+        try:
+            bundle = rr.load_bundle(src / "results.json")
+        except ValueError as exc:
+            print(f"skip {src}: {exc}", file=sys.stderr)
+            continue
+        if not bundle.get("version"):
+            bundle["version"] = name
+        rr.ensure_version_field(src / "results.json", name)
+        summaries.append(rr.summarize_bundle(bundle, catalog))
+
+    compare_payload = {"schema_version": 1, "versions": summaries}
+    (site / "versions.json").write_text(
+        json.dumps(compare_payload, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    for name in sorted(sources, key=version_key, reverse=True):
+        src_results = (site / name / "results.json") if (site / name / "results.json").exists() else sources[name] / "results.json"
+        try:
+            bundle = rr.load_bundle(src_results)
+        except ValueError:
+            continue
+        if not bundle.get("version"):
+            bundle["version"] = name
+        versions_href = "../versions.html"
+        data_href = "../versions.json"
+        rr.render_from_bundle(
+            bundle,
+            site / name,
+            version=name,
+            versions_href=versions_href,
+            data_href=data_href,
+            catalog=catalog,
+            compare=summaries,
+            html_only=True,
+        )
+        if args.update_history and args.history.exists():
+            hist = args.history / name
+            if (hist / "results.json").exists():
+                rr.ensure_version_field(hist / "results.json", name)
+                rr.render_from_bundle(
+                    bundle,
+                    hist,
+                    version=name,
+                    versions_href=versions_href,
+                    data_href=data_href,
+                    catalog=catalog,
+                    compare=summaries,
+                    html_only=True,
+                )
+
+    # Site root is the current version, with in-place links.
+    current_bundle = rr.load_bundle(site / "results.json")
+    if not current_bundle.get("version"):
+        current_bundle["version"] = current
+    rr.render_from_bundle(
+        current_bundle,
+        site,
+        version=current,
+        versions_href="versions.html",
+        data_href="versions.json",
+        catalog=catalog,
+        compare=summaries,
+        html_only=True,
+    )
+
+    (site / "versions.html").write_text(
+        render_versions_html(summaries, current),
+        encoding="utf-8",
+        newline="\n",
+    )
+    print(f"wrote {site / 'versions.html'} ({len(summaries)} versions)")
+    print(f"wrote {site / 'versions.json'}")
     return 0
 
 

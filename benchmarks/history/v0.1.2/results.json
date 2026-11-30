@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "version": "v0.1.2",
   "generated_at": "2026-11-29T21:51:55Z",
   "commit": "18e1c82bb9bef4e74321f47e5d53f048e33a0bd8",
   "run_url": "https://github.com/dlang-supplemental/tgc/actions/runs/46311756715",

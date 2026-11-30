@@ -13,3 +13,5 @@ tgc-test-*
 *.lst
 *.lib
 !/README.md
+__pycache__/
+*.py[cod]

@@ -1,0 +1,372 @@
+(function () {
+  "use strict";
+
+  var dataEl = document.getElementById("tgc-report-data");
+  if (!dataEl) return;
+  var data;
+  try {
+    data = JSON.parse(dataEl.textContent);
+  } catch (err) {
+    return;
+  }
+
+  var state = {
+    compareOn: false,
+    compareVersion: null,
+    scale: "item"
+  };
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+    });
+  }
+
+  function fmtNum(value, unit) {
+    if (value == null || value === "") return "—";
+    var x = Number(value);
+    if (!isFinite(x)) return "—";
+    if (unit === "ms") {
+      if (Math.abs(x) >= 100) return x.toFixed(0) + " ms";
+      if (Math.abs(x) >= 10) return x.toFixed(1) + " ms";
+      return x.toFixed(2) + " ms";
+    }
+    if (unit === "allocs_per_sec") {
+      if (Math.abs(x) >= 1000000) return (x / 1000000).toFixed(2) + " M/s";
+      if (Math.abs(x) >= 1000) return (x / 1000).toFixed(1) + " k/s";
+      return x.toFixed(0) + "/s";
+    }
+    return String(x);
+  }
+
+  function ratioText(tgc, cons, higher, kind) {
+    if (tgc == null || cons == null || tgc <= 0 || cons <= 0) return "—";
+    var r = higher ? tgc / cons : cons / tgc;
+    var better = r >= 1;
+    var shown = better ? r : 1 / r;
+    var label;
+    if (kind === "responsiveness_stall") {
+      label = better ? "× less stall" : "× more stall";
+    } else {
+      label = better ? "× faster" : "× slower";
+    }
+    return formatTimes(shown) + label;
+  }
+
+  function formatTimes(r) {
+    if (r >= 100) return r.toFixed(0);
+    if (r >= 10) return r.toFixed(1);
+    return r.toFixed(2);
+  }
+
+  function formatPct(pct) {
+    var sign = pct > 0 ? "+" : "";
+    if (Math.abs(pct) >= 100) return sign + pct.toFixed(0) + "%";
+    return sign + pct.toFixed(1) + "%";
+  }
+
+  function deltaParts(current, other, higher) {
+    if (current == null || other == null || other === 0 || !isFinite(Number(current)) || !isFinite(Number(other))) {
+      return null;
+    }
+    var cur = Number(current);
+    var old = Number(other);
+    var pct = ((cur - old) / old) * 100;
+    var times, improved;
+    if (higher) {
+      var r = cur / old;
+      improved = r >= 1;
+      times = formatTimes(improved ? r : (old / cur)) + (improved ? "× faster" : "× slower");
+    } else {
+      if (cur <= 0) return null;
+      var r2 = old / cur;
+      improved = r2 >= 1;
+      times = formatTimes(improved ? r2 : (cur / old)) + (improved ? "× faster" : "× slower");
+    }
+    return { times: times, percent: formatPct(pct), improved: improved };
+  }
+
+  function medianOf(side, bench) {
+    if (!side || !side[bench] || !side[bench].summary) return null;
+    var v = side[bench].summary.median;
+    return v == null ? null : Number(v);
+  }
+
+  function unitOf(side, bench, fallback) {
+    if (side && side[bench] && side[bench].unit) return side[bench].unit;
+    return fallback || "";
+  }
+
+  function indexPlatforms(platforms) {
+    var map = {};
+    (platforms || []).forEach(function (p) { map[p.id] = p; });
+    return map;
+  }
+
+  function otherBundle() {
+    if (!state.compareOn || !state.compareVersion) return null;
+    var list = data.compare || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === state.compareVersion) return list[i];
+    }
+    return null;
+  }
+
+  function otherPlatform(id) {
+    var bundle = otherBundle();
+    if (!bundle) return null;
+    return indexPlatforms(bundle.platforms)[id] || null;
+  }
+
+  function availableCompare() {
+    var cur = data.version;
+    return (data.compare || []).filter(function (v) { return v.id && v.id !== cur; });
+  }
+
+  function deltaBadge(cur, other, higher) {
+    var d = deltaParts(cur, other, higher);
+    if (!d) return "<span class='muted'>—</span>";
+    var cls = d.improved ? "improved" : "regressed";
+    return "<span class='delta-badge " + cls + "'><span class='times'>" + esc(d.times) +
+      "</span><span class='pct'>" + esc(d.percent) + "</span></span>";
+  }
+
+  function barLine(who, cls, value, unit, peak) {
+    if (value == null || !isFinite(value)) {
+      return "<div class='bar-line'><span class='who " + cls + "'>" + esc(who) +
+        "</span><div class='bar-track'><span class='bar missing'>no data</span></div></div>";
+    }
+    var width = peak > 0 ? Math.max(2, Math.min(100, (value / peak) * 100)) : 2;
+    return "<div class='bar-line'><span class='who " + cls + "'>" + esc(who) +
+      "</span><div class='bar-track'><span class='bar " + cls + "' style='width:" +
+      width.toFixed(1) + "%'>" + esc(fmtNum(value, unit)) + "</span></div></div>";
+  }
+
+  function sectionPeak(benchName, unit) {
+    var peak = 0;
+    function consider(side, fallbackUnit) {
+      if (!side || !side[benchName]) return;
+      var u = side[benchName].unit || fallbackUnit;
+      if (u !== unit) return;
+      var v = medianOf(side, benchName);
+      if (v != null && v > peak) peak = v;
+    }
+    (data.platforms || []).forEach(function (p) {
+      consider(p.tgc, unit);
+      consider(p.conservative, unit);
+      var other = otherPlatform(p.id);
+      if (other) consider(other.tgc, unit);
+    });
+    return peak || 1;
+  }
+
+  function renderBars() {
+    (data.benches || []).forEach(function (bench) {
+      var name = bench.name;
+      var unit = bench.unit || "";
+      var higher = !!bench.higher_is_better;
+      var host = document.querySelector('.bars[data-bench="' + name + '"]');
+      if (!host) return;
+      var sectionPeakVal = sectionPeak(name, unit);
+      var html = [];
+      (data.platforms || []).forEach(function (p) {
+        var tgc = medianOf(p.tgc, name);
+        var cons = medianOf(p.conservative, name);
+        var other = otherPlatform(p.id);
+        var cmp = other ? medianOf(other.tgc, name) : null;
+        var itemVals = [tgc, cons];
+        if (state.compareOn && cmp != null) itemVals.push(cmp);
+        itemVals = itemVals.filter(function (v) { return v != null && v > 0; });
+        var peak = state.scale === "section" ? sectionPeakVal : (itemVals.length ? Math.max.apply(null, itemVals) : 1);
+        var lines = barLine("tgc", "tgc", tgc, unit, peak);
+        if (state.compareOn) {
+          lines += barLine("tgc " + (state.compareVersion || ""), "cmp", cmp, unit, peak);
+        }
+        lines += barLine("conservative", "cons", cons, unit, peak);
+        var ratio = ratioText(tgc, cons, higher, name);
+        var extra = "";
+        if (state.compareOn) {
+          extra = "<div class='compare-only'>" + deltaBadge(tgc, cmp, higher) + "</div>";
+        }
+        html.push(
+          "<div class='bar-pair'>" +
+            "<div class='bar-label'>" + esc(p.label) + "</div>" +
+            "<div class='bar-lines'>" + lines + "</div>" +
+            "<div class='bar-ratio'>" + esc(ratio) + extra + "</div>" +
+          "</div>"
+        );
+      });
+      host.innerHTML = html.join("");
+    });
+  }
+
+  function renderCards() {
+    document.querySelectorAll("[data-card-platform]").forEach(function (card) {
+      var slot = card.querySelector(".card-compare");
+      if (!slot) return;
+      if (!state.compareOn) {
+        slot.innerHTML = "";
+        return;
+      }
+      var id = card.getAttribute("data-card-platform");
+      var plat = null;
+      (data.platforms || []).forEach(function (p) { if (p.id === id) plat = p; });
+      var other = otherPlatform(id);
+      var cur = plat ? medianOf(plat.tgc, "responsiveness_stall") : null;
+      var old = other ? medianOf(other.tgc, "responsiveness_stall") : null;
+      slot.innerHTML = "<p class='metric-name'>" + esc(state.compareVersion || "other") +
+        " tgc: <strong>" + esc(fmtNum(old, "ms")) + "</strong></p>" +
+        deltaBadge(cur, old, false);
+    });
+  }
+
+  function renderCompareCells() {
+    document.querySelectorAll("td.compare-col[data-bench]").forEach(function (td) {
+      var name = td.getAttribute("data-bench");
+      var id = td.getAttribute("data-platform");
+      var higher = td.getAttribute("data-higher") === "1";
+      var unit = td.getAttribute("data-unit") || "";
+      var plat = null;
+      (data.platforms || []).forEach(function (p) { if (p.id === id) plat = p; });
+      var cur = plat ? medianOf(plat.tgc, name) : null;
+      var other = otherPlatform(id);
+      var old = other ? medianOf(other.tgc, name) : null;
+      td.innerHTML = "<div>" + esc(fmtNum(old, unit)) + "</div>" + deltaBadge(cur, old, higher);
+    });
+    document.querySelectorAll(".compare-ver-label").forEach(function (el) {
+      el.textContent = state.compareOn && state.compareVersion ? state.compareVersion : "other version";
+    });
+  }
+
+  function renderAll() {
+    document.body.classList.toggle("compare-on", !!(state.compareOn && state.compareVersion));
+    renderBars();
+    renderCards();
+    renderCompareCells();
+  }
+
+  function setScale(scale) {
+    state.scale = scale;
+    var item = document.getElementById("scale-item");
+    var section = document.getElementById("scale-section");
+    if (item) item.setAttribute("aria-selected", scale === "item" ? "true" : "false");
+    if (section) section.setAttribute("aria-selected", scale === "section" ? "true" : "false");
+    renderAll();
+  }
+
+  function setCompare(on, version) {
+    var options = availableCompare();
+    if (version) state.compareVersion = version;
+    if (!state.compareVersion && options.length) state.compareVersion = options[0].id;
+    state.compareOn = !!(on && state.compareVersion);
+    var toggle = document.getElementById("compare-toggle");
+    var select = document.getElementById("compare-version");
+    if (toggle) {
+      toggle.checked = state.compareOn;
+      toggle.setAttribute("aria-checked", state.compareOn ? "true" : "false");
+    }
+    if (select) {
+      select.disabled = !options.length;
+      if (state.compareVersion) select.value = state.compareVersion;
+    }
+    renderAll();
+  }
+
+  function mergeFetched(extra) {
+    if (!extra) return;
+    var incoming = extra.versions || extra.compare || [];
+    if (!Array.isArray(incoming) || !incoming.length) return;
+    data.compare = data.compare || [];
+    var have = {};
+    data.compare.forEach(function (v) { have[v.id] = true; });
+    incoming.forEach(function (v) {
+      if (!v || !v.id || v.id === data.version || have[v.id]) return;
+      if (v.platforms && v.platforms.length) {
+        data.compare.push(v);
+        have[v.id] = true;
+      }
+    });
+  }
+
+  function fillSelect() {
+    var select = document.getElementById("compare-version");
+    if (!select) return;
+    var options = availableCompare();
+    var current = state.compareVersion;
+    select.innerHTML = "";
+    if (!options.length) {
+      var opt = document.createElement("option");
+      opt.textContent = "No other versions";
+      opt.value = "";
+      select.appendChild(opt);
+      select.disabled = true;
+      return;
+    }
+    options.forEach(function (v) {
+      var opt = document.createElement("option");
+      opt.value = v.id;
+      opt.textContent = v.id;
+      select.appendChild(opt);
+    });
+    if (!current || !options.some(function (v) { return v.id === current; })) {
+      current = options[0].id;
+    }
+    select.value = current;
+    select.disabled = false;
+    state.compareVersion = current;
+  }
+
+  function bindControls() {
+    var item = document.getElementById("scale-item");
+    var section = document.getElementById("scale-section");
+    var tabs = [item, section].filter(Boolean);
+    function onTab(ev) {
+      ev.preventDefault();
+      setScale(ev.currentTarget.id === "scale-section" ? "section" : "item");
+    }
+    tabs.forEach(function (tab) {
+      tab.addEventListener("click", onTab);
+      tab.addEventListener("keydown", function (ev) {
+        if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft") return;
+        ev.preventDefault();
+        var next = ev.key === "ArrowRight" ? (tab === item ? section : item) : (tab === section ? item : section);
+        if (next) {
+          next.focus();
+          setScale(next.id === "scale-section" ? "section" : "item");
+        }
+      });
+    });
+
+    var toggle = document.getElementById("compare-toggle");
+    var select = document.getElementById("compare-version");
+    fillSelect();
+    if (!availableCompare().length && toggle) {
+      toggle.disabled = true;
+      toggle.setAttribute("aria-disabled", "true");
+    }
+    if (toggle) {
+      toggle.addEventListener("change", function () {
+        setCompare(toggle.checked, select ? select.value : null);
+      });
+    }
+    if (select) {
+      select.addEventListener("change", function () {
+        setCompare(state.compareOn || (toggle && toggle.checked), select.value);
+      });
+    }
+    setScale("item");
+  }
+
+  bindControls();
+
+  if (data.dataHref) {
+    fetch(data.dataHref, { credentials: "same-origin" })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (extra) {
+        mergeFetched(extra);
+        fillSelect();
+        renderAll();
+      })
+      .catch(function () { /* file:// or offline: embedded data is enough */ });
+  }
+})();

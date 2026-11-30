@@ -322,7 +322,8 @@ jobs:
             --versions-href versions.html \
             --commit "${{ github.sha }}" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          # Freeze this run under /$ver/ and keep every earlier version's page.
+          # Freeze this run under /$ver/, re-render every history results.json
+          # with compare-toggle and scale-tab UI, and write versions.html / versions.json.
           python3 benchmarks/build_versions.py --site site --history benchmarks/history --current "$ver"
 
       - uses: actions/upload-artifact@v7

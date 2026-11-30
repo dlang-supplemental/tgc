@@ -1,5 +1,7 @@
 = Benchmark history
 
+Per-version release and changelog metadata is in `versions.json`. CI re-renders every saved `results.json` into a page with a Compare-with toggle, per-item and section-normalized bar-scale tabs, and those release links.
+
 Each subfolder is a frozen copy of the CI report for that version. CI publishes the current version's report next to them under `/v<version>/` on GitHub Pages.
 
 == v0.1.2 to v0.2.0, local Windows run (2026-11-29)

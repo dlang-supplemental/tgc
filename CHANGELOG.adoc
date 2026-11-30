@@ -1,5 +1,6 @@
 = changelog
 
+[[changelog-v0.2.0]]
 == 0.2.0 - 2026-11-29
 
 === Per-thread pool allocator replaces malloc + linked list
@@ -17,6 +18,8 @@
 === Versioned benchmark pages
 
 * Each version's CI report is published under `/v<version>/`; the site root shows the latest and `versions.html` lists every version. The v0.1.2 report is frozen in `benchmarks/history/v0.1.2/`. Local before/after numbers are in `benchmarks/history/README.adoc`.
+* Each versioned page names its release tag (linking to the GitHub release), links to that version's changelog entry, and opens with a short summary of the architectural change behind the numbers. Metadata lives in `benchmarks/history/versions.json`.
+* A Compare-with toggle places another saved version's tgc results and speedup/delta beside each row and bar, so long sections can be compared without flipping pages. Bar charts offer a default per-item scale tab and a section-normalized scale tab (like units only). Older history pages are re-rendered with the same controls.
 
 == 2026-11-29
 
@@ -33,6 +36,7 @@
 * Lower the responsiveness harness `minTicks` from 50 to 5 so fast hosts (Windows arm64 in CI) are not failed just because the worker finished before 50 x 1 ms sleeps.
 * Bump workflow actions to Node 24 majors (`actions/checkout@v7`, `docker/setup-qemu-action@v4`, `vmactions/freebsd-vm@v1`).
 
+[[changelog-v0.1.2]]
 == 2026-11-10
 
 === Registry readme

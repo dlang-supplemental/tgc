@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "repository": "https://github.com/dlang-supplemental/tgc",
+  "versions": [
+    {
+      "id": "v0.2.0",
+      "release_tag": "v0.2.0",
+      "release_url": "https://github.com/dlang-supplemental/tgc/releases/tag/v0.2.0",
+      "changelog_url": "https://github.com/dlang-supplemental/tgc/blob/main/CHANGELOG.adoc#changelog-v0.2.0",
+      "summary": "Per-thread OS-backed size-class pools (4 KiB pages, 16–2048 byte classes, 1 MiB minimum pool on 64-bit), mark-stack + bitmap linear marking, and in-place APPENDABLE array growth."
+    },
+    {
+      "id": "v0.1.2",
+      "release_tag": "v0.1.2",
+      "release_url": "https://github.com/dlang-supplemental/tgc/releases/tag/v0.1.2",
+      "changelog_url": "https://github.com/dlang-supplemental/tgc/blob/main/CHANGELOG.adoc#changelog-v0.1.2",
+      "summary": "Initial libc.malloc + linked-list prototype baseline."
+    }
+  ]
+}
