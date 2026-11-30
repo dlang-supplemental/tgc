@@ -14,8 +14,15 @@ version (Tgc_default)
 /**
  * Returns true when `tgc` is the collector the runtime is using (selected by
  * `Tgc_default` or `--DRT-gcopt=gc:tgc`).
+ *
+ * The runtime creates its collector lazily, so this makes one tiny
+ * allocation first if no collector has been created yet.
  */
-bool tgcActive() nothrow @nogc
+bool tgcActive() nothrow
 {
+    import core.memory : GC;
+
+    if (!tgc_isActive())
+        GC.free(GC.malloc(1));
     return tgc_isActive();
 }

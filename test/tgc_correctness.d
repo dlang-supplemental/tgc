@@ -67,13 +67,18 @@ class WithClassDtor
     ~this() { atomicOp!"+="(*cast(shared int*) &classDtors, 1); }
 }
 
+// Each allocation escapes through `sink`, so an optimizer cannot turn the
+// `new` into a stack allocation (LDC does that for non-escaping objects).
+__gshared void* sink;
+
 pragma(inline, false) void makeStructs(int n)
 {
     foreach (i; 0 .. n)
     {
         auto s = new WithDtor(i);
-        assert(s.payload == i);
+        sink = s;
     }
+    sink = null;
 }
 
 pragma(inline, false) void makeStructArrays(int n)
@@ -82,7 +87,9 @@ pragma(inline, false) void makeStructArrays(int n)
     {
         auto a = new WithDtor[](3);
         a[0].payload = i;
+        sink = a.ptr;
     }
+    sink = null;
 }
 
 pragma(inline, false) void makeClasses(int n)
@@ -91,7 +98,9 @@ pragma(inline, false) void makeClasses(int n)
     {
         auto c = new WithClassDtor;
         c.payload = i;
+        sink = cast(void*) c;
     }
+    sink = null;
 }
 
 unittest // `new S` with a destructor stores TypeInfo; the finalizer runs
@@ -244,7 +253,8 @@ class FreesInDtor
 pragma(inline, false) void makeFreers()
 {
     foreach (_; 0 .. 50)
-        cast(void) new FreesInDtor;
+        sink = cast(void*) new FreesInDtor;
+    sink = null;
 }
 
 unittest // GC.free inside a finalizer
