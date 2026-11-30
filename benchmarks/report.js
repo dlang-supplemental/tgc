@@ -189,12 +189,14 @@
     var extra = caveat ? " caveat" : "";
     if (value == null || !isFinite(value)) {
       return "<div class='bar-line'><span class='who " + cls + "'>" + esc(who) +
-        "</span><div class='bar-track'><span class='bar missing'>no data</span></div></div>";
+        "</span><div class='bar-track'><span class='bar missing'></span></div>" +
+        "<span class='bar-value muted'>no data</span></div>";
     }
     var width = peak > 0 ? Math.max(2, Math.min(100, (value / peak) * 100)) : 2;
     return "<div class='bar-line'><span class='who " + cls + "'>" + esc(who) +
       "</span><div class='bar-track'><span class='bar " + cls + extra + "' style='width:" +
-      width.toFixed(1) + "%'>" + esc(fmtNum(value, unit)) + "</span></div></div>";
+      width.toFixed(1) + "%'></span></div>" +
+      "<span class='bar-value'>" + esc(fmtNum(value, unit)) + "</span></div>";
   }
 
   function sectionPeak(benchName, unit) {
@@ -330,6 +332,50 @@
     renderAll();
   }
 
+  var COMPARE_UNAVAILABLE = "No other saved versions are available to compare.";
+
+  function isMuted(el) {
+    return !!(el && el.getAttribute("aria-disabled") === "true");
+  }
+
+  function setMuted(el, muted) {
+    if (!el) return;
+    if (muted) el.setAttribute("aria-disabled", "true");
+    else el.removeAttribute("aria-disabled");
+    if (el.hasAttribute("disabled")) el.removeAttribute("disabled");
+  }
+
+  function showCompareStatus() {
+    var status = document.getElementById("compare-status");
+    if (!status) return;
+    status.hidden = false;
+    status.textContent = COMPARE_UNAVAILABLE;
+    clearTimeout(showCompareStatus._timer);
+    showCompareStatus._timer = setTimeout(function () {
+      status.textContent = "";
+      status.hidden = true;
+    }, 4000);
+  }
+
+  function syncCompareAvailability() {
+    var muted = !availableCompare().length;
+    var toggle = document.getElementById("compare-toggle");
+    var select = document.getElementById("compare-version");
+    var tip = document.getElementById("compare-unavailable-tip");
+    setMuted(toggle, muted);
+    setMuted(select, muted);
+    if (tip) {
+      tip.hidden = !muted;
+      if (!muted) {
+        if (toggle) toggle.removeAttribute("aria-describedby");
+        if (select) select.removeAttribute("aria-describedby");
+      } else {
+        if (toggle) toggle.setAttribute("aria-describedby", "compare-unavailable-tip");
+        if (select) select.setAttribute("aria-describedby", "compare-unavailable-tip");
+      }
+    }
+  }
+
   function setCompare(on, version) {
     var options = availableCompare();
     if (version) state.compareVersion = version;
@@ -341,10 +387,8 @@
       toggle.checked = state.compareOn;
       toggle.setAttribute("aria-checked", state.compareOn ? "true" : "false");
     }
-    if (select) {
-      select.disabled = !options.length;
-      if (state.compareVersion) select.value = state.compareVersion;
-    }
+    if (select && state.compareVersion) select.value = state.compareVersion;
+    syncCompareAvailability();
     renderAll();
   }
 
@@ -375,7 +419,7 @@
       opt.textContent = "No other versions";
       opt.value = "";
       select.appendChild(opt);
-      select.disabled = true;
+      syncCompareAvailability();
       return;
     }
     options.forEach(function (v) {
@@ -388,8 +432,8 @@
       current = options[0].id;
     }
     select.value = current;
-    select.disabled = false;
     state.compareVersion = current;
+    syncCompareAvailability();
   }
 
   function bindControls() {
@@ -416,17 +460,39 @@
     var toggle = document.getElementById("compare-toggle");
     var select = document.getElementById("compare-version");
     fillSelect();
-    if (!availableCompare().length && toggle) {
-      toggle.disabled = true;
-      toggle.setAttribute("aria-disabled", "true");
+    syncCompareAvailability();
+    function guardMuted(ev) {
+      if (!isMuted(ev.currentTarget)) return false;
+      ev.preventDefault();
+      ev.stopPropagation();
+      showCompareStatus();
+      return true;
     }
     if (toggle) {
-      toggle.addEventListener("change", function () {
+      toggle.addEventListener("click", guardMuted);
+      toggle.addEventListener("keydown", function (ev) {
+        if (ev.key === " " || ev.key === "Enter") guardMuted(ev);
+      });
+      toggle.addEventListener("change", function (ev) {
+        if (isMuted(toggle)) {
+          ev.preventDefault();
+          toggle.checked = false;
+          toggle.setAttribute("aria-checked", "false");
+          return;
+        }
         setCompare(toggle.checked, select ? select.value : null);
       });
     }
     if (select) {
+      select.addEventListener("mousedown", guardMuted);
+      select.addEventListener("keydown", function (ev) {
+        if (isMuted(select) && ev.key !== "Tab") {
+          ev.preventDefault();
+          showCompareStatus();
+        }
+      });
       select.addEventListener("change", function () {
+        if (isMuted(select)) return;
         setCompare(state.compareOn || (toggle && toggle.checked), select.value);
       });
     }
@@ -441,6 +507,7 @@
       .then(function (extra) {
         mergeFetched(extra);
         fillSelect();
+        syncCompareAvailability();
         renderAll();
       })
       .catch(function () { /* file:// or offline: embedded data is enough */ });

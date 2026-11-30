@@ -1,9 +1,20 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-view-check-page="document">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tgc benchmark report — v0.1.2</title>
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("tgc-bench-theme");
+    if (saved === "light" || saved === "dark") {
+      document.documentElement.setAttribute("data-theme", saved);
+    }
+  } catch (e) {}
+})();
+
+</script>
 <style>
 :root {
   --ink: #1c1917;
@@ -13,11 +24,11 @@
   --line: #e7e0d6;
   /* A vs B: colorblind-safe cobalt vs ochre — not traffic-light red/green. */
   --tgc: #0b5cab;
-  --tgc-bg: #0e5aa8;
+  --tgc-bg: #0d549c;
   --cons: #8a4b00;
-  --cons-bg: #a15c00;
+  --cons-bg: #7a4200;
   --cmp: #5a4fcf;
-  --cmp-bg: #5a4fcf;
+  --cmp-bg: #4a3fb8;
   --accent: #254e7a;
   --delta: #3f4a5a;
   --caveat-ink: #5c4a12;
@@ -33,37 +44,128 @@
   --controls-bg: rgba(247, 244, 239, 0.96);
   --bar-track: #f0ebe3;
   --thead: #f3efe8;
-  color-scheme: light dark;
+  --tab-active-bg: #1e3f66;
+  --tab-active-fg: #ffffff;
+  --tab-active-hover-bg: #12283f;
+  --control-line: #7a6240;
+  --control-line-hover: #5c4a2e;
+  --control-hover-bg: #d4cbb8;
+  --link-hover: #163861;
+  --header-link-hover: #cde5ff;
+  color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --ink: #ece8e1;
-    --muted: #b0aaa2;
-    --bg: #16181d;
-    --card: #22252c;
-    --line: #3a3e47;
-    --tgc: #6ba6e3;
-    --tgc-bg: #2b7ad1;
-    --cons: #e0a04a;
-    --cons-bg: #c4841e;
-    --cmp: #a89be8;
-    --cmp-bg: #6e63c9;
-    --accent: #8bb4e0;
-    --delta: #c5cdd6;
-    --caveat-ink: #f0e2b0;
-    --caveat-bg: #3a3420;
-    --caveat-line: #8a7a3e;
-    --note-ink: #d5dde6;
-    --note-bg: #2a3038;
-    --note-line: #4a5560;
-    --header-bg: #101217;
-    --header-fg: #f3efe8;
-    --header-muted: #c4c0ba;
-    --header-link: #9ec9ff;
-    --controls-bg: rgba(22, 24, 29, 0.96);
-    --bar-track: #32363f;
-    --thead: #2b2f37;
+  :root:not([data-theme="light"]) {
+  --ink: #ece8e1;
+  --muted: #b8b3ab;
+  --bg: #16181d;
+  --card: #22252c;
+  --line: #3a3e47;
+  --tgc: #8bb8ea;
+  --tgc-bg: #0d549c;
+  --cons: #e0a04a;
+  --cons-bg: #7a4200;
+  --cmp: #a89be8;
+  --cmp-bg: #4a3fb8;
+  --accent: #8bb4e0;
+  --delta: #c5cdd6;
+  --caveat-ink: #f0e2b0;
+  --caveat-bg: #3a3420;
+  --caveat-line: #8a7a3e;
+  --note-ink: #d5dde6;
+  --note-bg: #2a3038;
+  --note-line: #4a5560;
+  --header-bg: #101217;
+  --header-fg: #f3efe8;
+  --header-muted: #c4c0ba;
+  --header-link: #9ec9ff;
+  --controls-bg: rgba(22, 24, 29, 0.96);
+  --bar-track: #32363f;
+  --thead: #2b2f37;
+  --tab-active-bg: #d5e6f7;
+  --tab-active-fg: #10233a;
+  --tab-active-hover-bg: #ffffff;
+  --control-line: #7a8190;
+  --control-line-hover: #9aa1b0;
+  --control-hover-bg: #404651;
+  --link-hover: #b6d4f5;
+  --header-link-hover: #cde5ff;
+  color-scheme: dark;
   }
+}
+:root[data-theme="light"] {
+  --ink: #1c1917;
+  --muted: #57534e;
+  --bg: #f7f4ef;
+  --card: #fffdf8;
+  --line: #e7e0d6;
+  --tgc: #0b5cab;
+  --tgc-bg: #0d549c;
+  --cons: #8a4b00;
+  --cons-bg: #7a4200;
+  --cmp: #5a4fcf;
+  --cmp-bg: #4a3fb8;
+  --accent: #254e7a;
+  --delta: #3f4a5a;
+  --caveat-ink: #5c4a12;
+  --caveat-bg: #f4edd8;
+  --caveat-line: #c9b36a;
+  --note-ink: #2a3644;
+  --note-bg: #eef2f6;
+  --note-line: #c5d0dc;
+  --header-bg: #1c1917;
+  --header-fg: #faf7f2;
+  --header-muted: #d6d3d1;
+  --header-link: #93c5fd;
+  --controls-bg: rgba(247, 244, 239, 0.96);
+  --bar-track: #f0ebe3;
+  --thead: #f3efe8;
+  --tab-active-bg: #1e3f66;
+  --tab-active-fg: #ffffff;
+  --tab-active-hover-bg: #12283f;
+  --control-line: #7a6240;
+  --control-line-hover: #5c4a2e;
+  --control-hover-bg: #d4cbb8;
+  --link-hover: #163861;
+  --header-link-hover: #cde5ff;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --ink: #ece8e1;
+  --muted: #b8b3ab;
+  --bg: #16181d;
+  --card: #22252c;
+  --line: #3a3e47;
+  --tgc: #8bb8ea;
+  --tgc-bg: #0d549c;
+  --cons: #e0a04a;
+  --cons-bg: #7a4200;
+  --cmp: #a89be8;
+  --cmp-bg: #4a3fb8;
+  --accent: #8bb4e0;
+  --delta: #c5cdd6;
+  --caveat-ink: #f0e2b0;
+  --caveat-bg: #3a3420;
+  --caveat-line: #8a7a3e;
+  --note-ink: #d5dde6;
+  --note-bg: #2a3038;
+  --note-line: #4a5560;
+  --header-bg: #101217;
+  --header-fg: #f3efe8;
+  --header-muted: #c4c0ba;
+  --header-link: #9ec9ff;
+  --controls-bg: rgba(22, 24, 29, 0.96);
+  --bar-track: #32363f;
+  --thead: #2b2f37;
+  --tab-active-bg: #d5e6f7;
+  --tab-active-fg: #10233a;
+  --tab-active-hover-bg: #ffffff;
+  --control-line: #7a8190;
+  --control-line-hover: #9aa1b0;
+  --control-hover-bg: #404651;
+  --link-hover: #b6d4f5;
+  --header-link-hover: #cde5ff;
+  color-scheme: dark;
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
@@ -76,13 +178,57 @@ body {
 header {
   background: var(--header-bg);
   color: var(--header-fg);
-  padding: 2.2rem 1.25rem 1.8rem;
+  padding: 2.2rem 0 1.8rem;
 }
+.header-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: start;
+}
+.header-copy { min-width: 0; }
+.theme-toggle {
+  appearance: none;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: 0;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--header-fg) 40%, transparent);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--header-fg);
+  cursor: pointer;
+}
+.theme-toggle:hover {
+  background: color-mix(in srgb, var(--header-fg) 12%, transparent);
+}
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--header-link);
+  outline-offset: 2px;
+}
+.theme-toggle .theme-icon {
+  width: 1.35rem;
+  height: 1.35rem;
+  display: none;
+}
+.theme-toggle .theme-icon-moon { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .theme-toggle .theme-icon-moon { display: none; }
+  :root:not([data-theme="light"]) .theme-toggle .theme-icon-sun { display: block; }
+}
+:root[data-theme="dark"] .theme-toggle .theme-icon-moon { display: none; }
+:root[data-theme="dark"] .theme-toggle .theme-icon-sun { display: block; }
+:root[data-theme="light"] .theme-toggle .theme-icon-moon { display: block; }
+:root[data-theme="light"] .theme-toggle .theme-icon-sun { display: none; }
 header, main, footer { max-width: none; }
 .wrap { max-width: 1100px; margin: 0 auto; padding: 0 1.25rem; }
 header h1 { margin: 0 0 0.4rem; font-size: 1.9rem; letter-spacing: -0.02em; }
 header p { margin: 0.3rem 0; color: var(--header-muted); }
-header a { color: var(--header-link); }
+header a { color: var(--header-link); text-underline-offset: 0.15em; }
 .meta { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; margin-top: 0.8rem; font-size: 0.92rem; }
 .note {
   background: var(--note-bg);
@@ -153,12 +299,15 @@ header a { color: var(--header-link); }
   font: inherit;
   font-size: 0.88rem;
   font-weight: 600;
-  padding: 0.4rem 0.75rem;
+  min-height: 2.5rem;
+  padding: 0.45rem 0.8rem;
   cursor: pointer;
+  white-space: normal;
+  text-align: center;
 }
 .scale-tabs [role="tab"][aria-selected="true"] {
-  background: var(--accent);
-  color: #fff;
+  background: var(--tab-active-bg);
+  color: var(--tab-active-fg);
 }
 .scale-tabs [role="tab"]:focus-visible,
 .compare-toggle input:focus-visible,
@@ -167,6 +316,7 @@ header a { color: var(--header-link); }
   outline-offset: 2px;
 }
 .compare-controls {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem 0.7rem;
@@ -180,23 +330,60 @@ header a { color: var(--header-link); }
   cursor: pointer;
 }
 .compare-toggle input {
-  width: 2.4rem;
-  height: 1.3rem;
+  width: 2.75rem;
+  height: 1.5rem;
+  font-size: 16px;
   accent-color: var(--accent);
   cursor: pointer;
 }
 #compare-version {
   font: inherit;
+  font-size: 16px;
   font-weight: 600;
-  padding: 0.3rem 0.45rem;
+  min-height: 2.5rem;
+  padding: 0.35rem 0.55rem;
   border-radius: 6px;
   border: 1px solid var(--line);
   background: var(--card);
   color: var(--ink);
 }
-#compare-version:disabled {
+#compare-version[aria-disabled="true"],
+.compare-toggle[aria-disabled="true"],
+.compare-toggle:has([aria-disabled="true"]) {
+  cursor: not-allowed;
+}
+#compare-version[aria-disabled="true"] {
   color: var(--muted);
   background: var(--bar-track);
+}
+.compare-toggle:has([aria-disabled="true"]) {
+  color: var(--muted);
+}
+.compare-tip {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 0.35rem);
+  z-index: 40;
+  max-width: 22rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 0.86rem;
+  box-shadow: 0 0.4rem 1rem color-mix(in srgb, var(--ink) 16%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.compare-controls:has([aria-disabled="true"]:hover) .compare-tip,
+.compare-controls:has([aria-disabled="true"]:focus) .compare-tip,
+.compare-controls:has([aria-disabled="true"]:focus-visible) .compare-tip,
+.compare-controls:has([aria-disabled="true"]:focus-within) .compare-tip {
+  opacity: 1;
+}
+.compare-status:not([hidden]) {
+  color: var(--muted);
+  font-size: 0.86rem;
 }
 .compare-hint { color: var(--muted); font-size: 0.86rem; }
 .cards {
@@ -297,12 +484,17 @@ body:not(.compare-on) .compare-only { display: none; }
 }
 .bar {
   display: block;
-  color: white;
-  font-size: 0.72rem;
-  line-height: 1.15rem;
-  padding: 0 0.35rem;
-  white-space: nowrap;
+  min-height: 1.15rem;
   overflow: hidden;
+}
+.bar-value {
+  flex: 0 0 auto;
+  min-width: 5.2rem;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  text-align: right;
+  white-space: nowrap;
 }
 .bar.tgc { background: var(--tgc-bg); }
 .bar.cons { background: var(--cons-bg); }
@@ -375,7 +567,7 @@ footer {
   color: var(--muted);
   font-size: 0.9rem;
 }
-footer a { color: var(--accent); }
+footer a, main a, .callout a { color: var(--accent); text-underline-offset: 0.15em; }
 @media (max-width: 800px) {
   .bar-pair { grid-template-columns: 1fr; }
   .controls { position: static; }
@@ -385,11 +577,65 @@ footer a { color: var(--accent); }
   .controls { backdrop-filter: none; }
 }
 
+.compare-toggle input[aria-disabled="true"] {
+  opacity: 0.7;
+}
+@media (max-width: 800px) {
+  .scale-tabs { max-width: 100%; }
+  .theme-toggle { width: 2.75rem; height: 2.75rem; }
+}
+
+table.versions-index th,
+table.versions-index td {
+  text-align: left;
+  vertical-align: top;
+}
+
+#compare-version {
+  border-color: var(--control-line);
+}
+#compare-version:hover,
+#compare-version:focus {
+  border-color: var(--control-line-hover);
+  background: var(--control-hover-bg);
+}
+.scale-tabs [role="tab"]:hover {
+  background: var(--control-hover-bg);
+}
+.scale-tabs [role="tab"][aria-selected="true"]:hover {
+  background: var(--tab-active-hover-bg);
+}
+header a:hover,
+header a:focus-visible {
+  color: var(--header-link-hover);
+}
+main a:hover,
+main a:focus-visible,
+footer a:hover,
+footer a:focus-visible,
+.callout a:hover,
+.callout a:focus-visible {
+  color: var(--link-hover);
+}
+.compare-toggle:hover,
+.compare-toggle:focus-within {
+  background: var(--control-hover-bg);
+  border-radius: 6px;
+  padding: 0.15rem 0.35rem;
+  margin: -0.15rem -0.35rem;
+}
+.compare-toggle input:hover,
+.compare-toggle input:focus-visible {
+  box-shadow: 0 0 0 3px var(--control-line);
+}
+
+
 </style>
 </head>
 <body>
 <header>
-  <div class="wrap">
+  <div class="wrap header-inner">
+    <div class="header-copy">
     <h1>tgc benchmark report</h1>
     <p>Thread-local GC (<code>tgc</code>) versus druntime's default stop-the-world collector (<code>conservative</code>).</p>
     <div class="meta">
@@ -400,6 +646,17 @@ footer a { color: var(--accent); }
       <span><a href="results.json">results.json</a></span>
       <span>Release <a href="https://github.com/dlang-supplemental/tgc/releases/tag/v0.1.2"><code>v0.1.2</code></a></span><span><a href="https://github.com/dlang-supplemental/tgc/blob/main/CHANGELOG.adoc#changelog-v0.1.2">Changelog</a></span><span><a href="../versions.html">All versions</a></span>
     </div>
+    </div>
+    <button type="button" class="theme-toggle" id="theme-toggle" aria-pressed="false" aria-label="Switch to dark theme" title="Switch to dark theme">
+  <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/>
+    <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+  </svg>
+  <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+</button>
+
   </div>
 </header>
 <div class="controls" role="region" aria-label="Chart scale and version comparison">
@@ -409,13 +666,15 @@ footer a { color: var(--accent); }
       <button type="button" role="tab" id="scale-section" aria-selected="false">Section-normalized scale</button>
     </div>
     <div class="compare-controls">
-      <label class="compare-toggle">
-        <input type="checkbox" id="compare-toggle" role="switch" aria-checked="false">
+      <label class="compare-toggle" id="compare-toggle-label">
+        <input type="checkbox" id="compare-toggle" role="switch" aria-checked="false" aria-describedby="compare-unavailable-tip">
         <span>Compare with</span>
       </label>
-      <select id="compare-version" aria-label="Comparison version" disabled>
+      <select id="compare-version" aria-label="Comparison version" aria-describedby="compare-unavailable-tip">
         <option value="">No other versions</option>
       </select>
+      <span id="compare-unavailable-tip" class="compare-tip" role="tooltip">No other saved versions are available to compare.</span>
+      <span id="compare-status" class="compare-status" role="status" hidden></span>
       <span class="compare-hint">When on, the other version's tgc numbers and speedup sit next to each row.</span>
     </div>
   </div>
@@ -448,7 +707,62 @@ footer a { color: var(--accent); }
     Raw data: <a href="results.json">results.json</a>.
   </p>
 </footer>
-<script type="application/json" id="tgc-report-data">{"version":"v0.1.2","versionsHref":"../versions.html","dataHref":"../versions.json","meta":{"id":"v0.1.2","release_tag":"v0.1.2","release_url":"https://github.com/dlang-supplemental/tgc/releases/tag/v0.1.2","changelog_url":"https://github.com/dlang-supplemental/tgc/blob/main/CHANGELOG.adoc#changelog-v0.1.2","summary":"Initial libc.malloc + linked-list prototype baseline."},"benches":[{"name":"responsiveness_stall","title":"Worst main-thread stall while a worker thread allocates and collects","unit":"ms","higher_is_better":false},{"name":"single_thread_throughput","title":"Single-threaded allocation and collection throughput","unit":"allocs_per_sec","higher_is_better":true},{"name":"parallel_alloc","title":"Multi-threaded parallel allocation throughput (4 worker threads)","unit":"ms","higher_is_better":false}],"platforms":[{"id":"windows|x64|ldc|0","label":"windows x64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0174,"min":1,"max":1.163,"p95":1.14374}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":264420,"min":255571,"max":266309,"p95":266122}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":2848.78,"min":2839.53,"max":2881.58,"p95":2877.91}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":389.819,"min":382.395,"max":767.312,"p95":693.956}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":50446600.0,"min":37967700.0,"max":51306000.0,"p95":51160300.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":58.6947,"min":54.7095,"max":63.1195,"p95":62.5204}}}},{"id":"windows|x64|dmd|0","label":"windows x64 dmd","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0222,"min":1.0079,"max":1.3526,"p95":1.2957}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":31776.5,"min":31199.5,"max":33387.4,"p95":33083.7}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":26033.2,"min":25635.1,"max":26517.6,"p95":26515.9}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":196.169,"min":194.86,"max":201.973,"p95":200.92}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":36381100.0,"min":34702800.0,"max":37370800.0,"p95":37176700.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":96.5455,"min":94.2965,"max":104.826,"p95":103.439}}}},{"id":"windows|x86|ldc|0","label":"windows x86 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0059,"min":1.0001,"max":1.0359,"p95":1.03284}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":431632,"min":409556,"max":442212,"p95":440543}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":1756.29,"min":1741.93,"max":1828.36,"p95":1816.34}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":980.687,"min":508.812,"max":1674.29,"p95":1608.39}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":6817.66,"min":4171.54,"max":13396.8,"p95":12688.6}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":128313,"min":66501.2,"max":214173,"p95":206661}}}},{"id":"windows|x86|dmd|0","label":"windows x86 dmd","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0296,"min":1.0147,"max":1.1299,"p95":1.11384}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":22588.8,"min":21709.7,"max":22865,"p95":22817}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":37317.4,"min":36961.4,"max":37961.4,"p95":37882.6}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":420.564,"min":212.051,"max":653.042,"p95":633.492}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":12729.5,"min":10014.2,"max":33970.9,"p95":31154}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":60116.7,"min":28353,"max":88788.9,"p95":86047}}}},{"id":"windows|arm64|ldc|0","label":"windows arm64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1,"min":1,"max":1.1283,"p95":1.11004}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":446956,"min":437298,"max":452387,"p95":452086}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":1865.68,"min":1783.21,"max":1920.69,"p95":1916.09}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":719.709,"min":241.409,"max":722.155,"p95":721.914}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":60141300.0,"min":59532700.0,"max":65327500.0,"p95":64317600.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":41.9718,"min":41.2125,"max":42.4273,"p95":42.3517}}}},{"id":"macos|arm64|ldc|0","label":"macos arm64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":3.1185,"min":1.3937,"max":17.0366,"p95":15.1473}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":212715,"min":187858,"max":238583,"p95":235042}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":3403.37,"min":2998.48,"max":4498.79,"p95":4397.84}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":583.129,"min":258.659,"max":767.202,"p95":760.729}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":119067000.0,"min":59001800.0,"max":126706000.0,"p95":126325000.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":32.3743,"min":31.2275,"max":48.4981,"p95":45.3519}}}},{"id":"linux|x64|ldc|0","label":"linux x64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1,"min":1,"max":1.0002,"p95":1.0002}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":492894,"min":461990,"max":493897,"p95":493890}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":1595.41,"min":1591.28,"max":1600.44,"p95":1600.04}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":746.037,"min":744.683,"max":749.08,"p95":748.709}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":46757800.0,"min":44299000.0,"max":47642300.0,"p95":47580000.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":34.286,"min":34.0325,"max":35.2012,"p95":35.0482}}}},{"id":"linux|x64|dmd|0","label":"linux x64 dmd","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0002,"min":1.0001,"max":1.0189,"p95":1.01688}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":83573.8,"min":82595.2,"max":85327.5,"p95":85025.9}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":9437.66,"min":9408.24,"max":9531.77,"p95":9527.83}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":572.215,"min":569.225,"max":574.094,"p95":574.006}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":24222300.0,"min":24088100.0,"max":24334500.0,"p95":24319400.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":106.151,"min":100.923,"max":109.19,"p95":108.603}}}},{"id":"linux|x86|ldc|1","label":"linux x86 ldc (container/emulated)","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0068,"min":1.0008,"max":1.0098,"p95":1.00966}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":171444,"min":170687,"max":171672,"p95":171637}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":4623.03,"min":4600.05,"max":4659.36,"p95":4659.17}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":4443.27,"min":2196.93,"max":6292.51,"p95":6139.14}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":4532.91,"min":3023.1,"max":9048.7,"p95":8448}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":197866,"min":100334,"max":304469,"p95":292957}}}},{"id":"linux|x86|dmd|0","label":"linux x86 dmd","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0009,"min":1.0001,"max":1.0199,"p95":1.01928}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":50845.2,"min":50688.3,"max":51069,"p95":51038.5}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":22051.8,"min":22007.2,"max":22259.4,"p95":22228.8}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":3053.56,"min":1872.09,"max":4060.52,"p95":3932.61}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":8928.63,"min":6632.94,"max":18025.2,"p95":16851.3}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":121376,"min":61840.2,"max":178414,"p95":173406}}}},{"id":"linux|arm64|ldc|0","label":"linux arm64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1,"min":1,"max":1.0529,"p95":1.04254}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":362830,"min":362283,"max":363626,"p95":363574}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":2090.28,"min":2086.53,"max":2111.62,"p95":2109.27}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1058.91,"min":1058.17,"max":1061.75,"p95":1061.38}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":67535400.0,"min":67280300.0,"max":67884500.0,"p95":67858300.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":31.5314,"min":31.4116,"max":32.0696,"p95":31.9641}}}},{"id":"freebsd|x64|ldc|0","label":"freebsd x64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0155,"min":1.0001,"max":1.0223,"p95":1.02158}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":397060,"min":370354,"max":410983,"p95":409826}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":2026.43,"min":2005.05,"max":2070.05,"p95":2064.16}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":731.321,"min":727.909,"max":742.152,"p95":740.607}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":39690400.0,"min":38222600.0,"max":40953500.0,"p95":40832700.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":32.1014,"min":31.8602,"max":32.2761,"p95":32.2729}}}},{"id":"freebsd|x64|dmd|0","label":"freebsd x64 dmd","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0222,"min":1.0199,"max":1.0239,"p95":1.02374}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":55645.9,"min":55420.6,"max":56183.7,"p95":56121.9}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":15166,"min":15128.1,"max":15620,"p95":15533.8}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":709.012,"min":707.739,"max":710.555,"p95":710.289}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":17038700.0,"min":16946900.0,"max":17287800.0,"p95":17248800.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":153.137,"min":147.831,"max":162.028,"p95":161.218}}}}],"compare":[],"caveats":[{"id":"single-thread-stall-unmap-carryover","badge":"Confounded","title":"Includes prior-test unmap","harness":"bench.d","benchmarks":["single_thread_throughput"],"collectors":["tgc"],"since_version":"v0.2.0","summary":"The timed single-thread region includes OS unmapping of a 256 MiB array left by the preceding stall test.","detail":"bench.d runs the stall (responsiveness) test first. Its worker allocates new void*[](32 * 1024 * 1024) (256 MiB on 64-bit, all touched) in its private heap, collects four times, and exits. From v0.2.0, that exited heap is handed to the main thread, and the first GC.collect() inside the timed single_thread_throughput section finds the array unreachable and unmaps its dedicated pool: about 19–23 ms via VirtualFree on Windows, and about 9 ms via munmap on Linux (the first collect itself is about 19–30 ms on Windows and 13–18 ms on Linux). The conservative GC keeps that memory mapped, so it does not pay this cost in the timed region. Around 20–25 ms of tgc's single-thread wall time on Windows is therefore OS unmapping carry-over from the previous test, not allocation work."}]}</script>
+<script type="application/json" id="tgc-report-data">{"version":"v0.1.2","versionsHref":"../versions.html","dataHref":"../versions.json","meta":{"id":"v0.1.2","release_tag":"v0.1.2","release_url":"https://github.com/dlang-supplemental/tgc/releases/tag/v0.1.2","changelog_url":"https://github.com/dlang-supplemental/tgc/blob/main/CHANGELOG.adoc#changelog-v0.1.2","summary":"Initial libc.malloc + linked-list prototype baseline."},"benches":[{"name":"responsiveness_stall","title":"Worst main-thread stall while a worker thread allocates and collects","unit":"ms","higher_is_better":false},{"name":"single_thread_throughput","title":"Single-threaded allocation and collection throughput","unit":"allocs_per_sec","higher_is_better":true},{"name":"parallel_alloc","title":"Multi-threaded parallel allocation throughput (4 worker threads)","unit":"ms","higher_is_better":false}],"platforms":[{"id":"windows|x64|ldc|0","label":"windows x64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0174,"min":1,"max":1.163,"p95":1.14374}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":264420,"min":255571,"max":266309,"p95":266122}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":2848.78,"min":2839.53,"max":2881.58,"p95":2877.91}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":389.819,"min":382.395,"max":767.312,"p95":693.956}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":50446600.0,"min":37967700.0,"max":51306000.0,"p95":51160300.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":58.6947,"min":54.7095,"max":63.1195,"p95":62.5204}}}},{"id":"windows|x64|dmd|0","label":"windows x64 dmd","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0222,"min":1.0079,"max":1.3526,"p95":1.2957}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":31776.5,"min":31199.5,"max":33387.4,"p95":33083.7}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":26033.2,"min":25635.1,"max":26517.6,"p95":26515.9}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":196.169,"min":194.86,"max":201.973,"p95":200.92}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":36381100.0,"min":34702800.0,"max":37370800.0,"p95":37176700.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":96.5455,"min":94.2965,"max":104.826,"p95":103.439}}}},{"id":"windows|x86|ldc|0","label":"windows x86 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0059,"min":1.0001,"max":1.0359,"p95":1.03284}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":431632,"min":409556,"max":442212,"p95":440543}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":1756.29,"min":1741.93,"max":1828.36,"p95":1816.34}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":980.687,"min":508.812,"max":1674.29,"p95":1608.39}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":6817.66,"min":4171.54,"max":13396.8,"p95":12688.6}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":128313,"min":66501.2,"max":214173,"p95":206661}}}},{"id":"windows|x86|dmd|0","label":"windows x86 dmd","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0296,"min":1.0147,"max":1.1299,"p95":1.11384}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":22588.8,"min":21709.7,"max":22865,"p95":22817}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":37317.4,"min":36961.4,"max":37961.4,"p95":37882.6}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":420.564,"min":212.051,"max":653.042,"p95":633.492}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":12729.5,"min":10014.2,"max":33970.9,"p95":31154}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":60116.7,"min":28353,"max":88788.9,"p95":86047}}}},{"id":"windows|arm64|ldc|0","label":"windows arm64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1,"min":1,"max":1.1283,"p95":1.11004}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":446956,"min":437298,"max":452387,"p95":452086}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":1865.68,"min":1783.21,"max":1920.69,"p95":1916.09}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":719.709,"min":241.409,"max":722.155,"p95":721.914}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":60141300.0,"min":59532700.0,"max":65327500.0,"p95":64317600.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":41.9718,"min":41.2125,"max":42.4273,"p95":42.3517}}}},{"id":"macos|arm64|ldc|0","label":"macos arm64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":3.1185,"min":1.3937,"max":17.0366,"p95":15.1473}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":212715,"min":187858,"max":238583,"p95":235042}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":3403.37,"min":2998.48,"max":4498.79,"p95":4397.84}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":583.129,"min":258.659,"max":767.202,"p95":760.729}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":119067000.0,"min":59001800.0,"max":126706000.0,"p95":126325000.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":32.3743,"min":31.2275,"max":48.4981,"p95":45.3519}}}},{"id":"linux|x64|ldc|0","label":"linux x64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1,"min":1,"max":1.0002,"p95":1.0002}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":492894,"min":461990,"max":493897,"p95":493890}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":1595.41,"min":1591.28,"max":1600.44,"p95":1600.04}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":746.037,"min":744.683,"max":749.08,"p95":748.709}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":46757800.0,"min":44299000.0,"max":47642300.0,"p95":47580000.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":34.286,"min":34.0325,"max":35.2012,"p95":35.0482}}}},{"id":"linux|x64|dmd|0","label":"linux x64 dmd","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0002,"min":1.0001,"max":1.0189,"p95":1.01688}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":83573.8,"min":82595.2,"max":85327.5,"p95":85025.9}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":9437.66,"min":9408.24,"max":9531.77,"p95":9527.83}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":572.215,"min":569.225,"max":574.094,"p95":574.006}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":24222300.0,"min":24088100.0,"max":24334500.0,"p95":24319400.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":106.151,"min":100.923,"max":109.19,"p95":108.603}}}},{"id":"linux|x86|ldc|1","label":"linux x86 ldc (container/emulated)","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0068,"min":1.0008,"max":1.0098,"p95":1.00966}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":171444,"min":170687,"max":171672,"p95":171637}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":4623.03,"min":4600.05,"max":4659.36,"p95":4659.17}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":4443.27,"min":2196.93,"max":6292.51,"p95":6139.14}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":4532.91,"min":3023.1,"max":9048.7,"p95":8448}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":197866,"min":100334,"max":304469,"p95":292957}}}},{"id":"linux|x86|dmd|0","label":"linux x86 dmd","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0009,"min":1.0001,"max":1.0199,"p95":1.01928}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":50845.2,"min":50688.3,"max":51069,"p95":51038.5}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":22051.8,"min":22007.2,"max":22259.4,"p95":22228.8}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":3053.56,"min":1872.09,"max":4060.52,"p95":3932.61}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":8928.63,"min":6632.94,"max":18025.2,"p95":16851.3}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":121376,"min":61840.2,"max":178414,"p95":173406}}}},{"id":"linux|arm64|ldc|0","label":"linux arm64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1,"min":1,"max":1.0529,"p95":1.04254}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":362830,"min":362283,"max":363626,"p95":363574}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":2090.28,"min":2086.53,"max":2111.62,"p95":2109.27}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1058.91,"min":1058.17,"max":1061.75,"p95":1061.38}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":67535400.0,"min":67280300.0,"max":67884500.0,"p95":67858300.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":31.5314,"min":31.4116,"max":32.0696,"p95":31.9641}}}},{"id":"freebsd|x64|ldc|0","label":"freebsd x64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0155,"min":1.0001,"max":1.0223,"p95":1.02158}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":397060,"min":370354,"max":410983,"p95":409826}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":2026.43,"min":2005.05,"max":2070.05,"p95":2064.16}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":731.321,"min":727.909,"max":742.152,"p95":740.607}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":39690400.0,"min":38222600.0,"max":40953500.0,"p95":40832700.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":32.1014,"min":31.8602,"max":32.2761,"p95":32.2729}}}},{"id":"freebsd|x64|dmd|0","label":"freebsd x64 dmd","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0222,"min":1.0199,"max":1.0239,"p95":1.02374}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":55645.9,"min":55420.6,"max":56183.7,"p95":56121.9}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":15166,"min":15128.1,"max":15620,"p95":15533.8}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":709.012,"min":707.739,"max":710.555,"p95":710.289}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":17038700.0,"min":16946900.0,"max":17287800.0,"p95":17248800.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":153.137,"min":147.831,"max":162.028,"p95":161.218}}}}],"compare":[{"id":"v0.2.0","release_tag":"v0.2.0","release_url":"https://github.com/dlang-supplemental/tgc/releases/tag/v0.2.0","changelog_url":"https://github.com/dlang-supplemental/tgc/blob/main/CHANGELOG.adoc#changelog-v0.2.0","summary":"Per-thread OS-backed size-class pools (4 KiB pages, 16–2048 byte classes, 1 MiB minimum pool on 64-bit), mark-stack + bitmap linear marking, in-place APPENDABLE array growth, and partitioned shared regions: heaps shared by member threads, whose collection parks only those members (std.concurrency via tgc.concurrency).","commit":"ab6b90c076187f6a1362dc5f85d91c0a4b59437c","generated_at":"2026-11-30T05:02:52Z","run_url":"","benches":[{"name":"responsiveness_stall","title":"Worst main-thread stall while a worker thread allocates and collects","unit":"ms","higher_is_better":false},{"name":"single_thread_throughput","title":"Single-threaded allocation and collection throughput","unit":"allocs_per_sec","higher_is_better":true},{"name":"parallel_alloc","title":"Multi-threaded parallel allocation throughput (4 worker threads)","unit":"ms","higher_is_better":false}],"platforms":[{"id":"windows|x64|ldc|0","label":"windows x64 ldc","tgc":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":1.0928,"min":1.0928,"max":1.0928,"p95":1.0928}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":31069100.0,"min":31069100.0,"max":31069100.0,"p95":31069100.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":6.0033,"min":6.0033,"max":6.0033,"p95":6.0033}}},"conservative":{"responsiveness_stall":{"unit":"ms","higher_is_better":false,"summary":{"median":150.993,"min":150.993,"max":150.993,"p95":150.993}},"single_thread_throughput":{"unit":"allocs_per_sec","higher_is_better":true,"summary":{"median":88905100.0,"min":88905100.0,"max":88905100.0,"p95":88905100.0}},"parallel_alloc":{"unit":"ms","higher_is_better":false,"summary":{"median":27.6146,"min":27.6146,"max":27.6146,"p95":27.6146}}}}]}],"caveats":[{"id":"single-thread-stall-unmap-carryover","badge":"Confounded","title":"Includes prior-test unmap","harness":"bench.d","benchmarks":["single_thread_throughput"],"collectors":["tgc"],"since_version":"v0.2.0","summary":"The timed single-thread region includes OS unmapping of a 256 MiB array left by the preceding stall test.","detail":"bench.d runs the stall (responsiveness) test first. Its worker allocates new void*[](32 * 1024 * 1024) (256 MiB on 64-bit, all touched) in its private heap, collects four times, and exits. From v0.2.0, that exited heap is handed to the main thread, and the first GC.collect() inside the timed single_thread_throughput section finds the array unreachable and unmaps its dedicated pool: about 19–23 ms via VirtualFree on Windows, and about 9 ms via munmap on Linux (the first collect itself is about 19–30 ms on Windows and 13–18 ms on Linux). The conservative GC keeps that memory mapped, so it does not pay this cost in the timed region. Around 20–25 ms of tgc's single-thread wall time on Windows is therefore OS unmapping carry-over from the previous test, not allocation work."}]}</script>
+<script>
+(function () {
+  "use strict";
+
+  var STORAGE_KEY = "tgc-bench-theme";
+  var root = document.documentElement;
+  var button = document.getElementById("theme-toggle");
+  var media = window.matchMedia("(prefers-color-scheme: dark)");
+
+  function systemTheme() {
+    return media.matches ? "dark" : "light";
+  }
+
+  function currentTheme() {
+    var override = root.getAttribute("data-theme");
+    if (override === "light" || override === "dark") return override;
+    return systemTheme();
+  }
+
+  function syncToggle() {
+    if (!button) return;
+    var dark = currentTheme() === "dark";
+    button.setAttribute("aria-pressed", dark ? "true" : "false");
+    button.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+    button.setAttribute("title", dark ? "Switch to light theme" : "Switch to dark theme");
+  }
+
+  function setOverride(theme) {
+    root.setAttribute("data-theme", theme);
+    try { localStorage.setItem(STORAGE_KEY, theme); } catch (e) {}
+    syncToggle();
+  }
+
+  function followSystem() {
+    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+    root.removeAttribute("data-theme");
+    syncToggle();
+  }
+
+  if (button) {
+    button.addEventListener("click", function () {
+      setOverride(currentTheme() === "dark" ? "light" : "dark");
+    });
+  }
+
+  if (typeof media.addEventListener === "function") {
+    media.addEventListener("change", followSystem);
+  } else if (typeof media.addListener === "function") {
+    media.addListener(followSystem);
+  }
+
+  syncToggle();
+})();
+
+</script>
 <script>
 (function () {
   "use strict";
@@ -641,12 +955,14 @@ footer a { color: var(--accent); }
     var extra = caveat ? " caveat" : "";
     if (value == null || !isFinite(value)) {
       return "<div class='bar-line'><span class='who " + cls + "'>" + esc(who) +
-        "</span><div class='bar-track'><span class='bar missing'>no data</span></div></div>";
+        "</span><div class='bar-track'><span class='bar missing'></span></div>" +
+        "<span class='bar-value muted'>no data</span></div>";
     }
     var width = peak > 0 ? Math.max(2, Math.min(100, (value / peak) * 100)) : 2;
     return "<div class='bar-line'><span class='who " + cls + "'>" + esc(who) +
       "</span><div class='bar-track'><span class='bar " + cls + extra + "' style='width:" +
-      width.toFixed(1) + "%'>" + esc(fmtNum(value, unit)) + "</span></div></div>";
+      width.toFixed(1) + "%'></span></div>" +
+      "<span class='bar-value'>" + esc(fmtNum(value, unit)) + "</span></div>";
   }
 
   function sectionPeak(benchName, unit) {
@@ -782,6 +1098,50 @@ footer a { color: var(--accent); }
     renderAll();
   }
 
+  var COMPARE_UNAVAILABLE = "No other saved versions are available to compare.";
+
+  function isMuted(el) {
+    return !!(el && el.getAttribute("aria-disabled") === "true");
+  }
+
+  function setMuted(el, muted) {
+    if (!el) return;
+    if (muted) el.setAttribute("aria-disabled", "true");
+    else el.removeAttribute("aria-disabled");
+    if (el.hasAttribute("disabled")) el.removeAttribute("disabled");
+  }
+
+  function showCompareStatus() {
+    var status = document.getElementById("compare-status");
+    if (!status) return;
+    status.hidden = false;
+    status.textContent = COMPARE_UNAVAILABLE;
+    clearTimeout(showCompareStatus._timer);
+    showCompareStatus._timer = setTimeout(function () {
+      status.textContent = "";
+      status.hidden = true;
+    }, 4000);
+  }
+
+  function syncCompareAvailability() {
+    var muted = !availableCompare().length;
+    var toggle = document.getElementById("compare-toggle");
+    var select = document.getElementById("compare-version");
+    var tip = document.getElementById("compare-unavailable-tip");
+    setMuted(toggle, muted);
+    setMuted(select, muted);
+    if (tip) {
+      tip.hidden = !muted;
+      if (!muted) {
+        if (toggle) toggle.removeAttribute("aria-describedby");
+        if (select) select.removeAttribute("aria-describedby");
+      } else {
+        if (toggle) toggle.setAttribute("aria-describedby", "compare-unavailable-tip");
+        if (select) select.setAttribute("aria-describedby", "compare-unavailable-tip");
+      }
+    }
+  }
+
   function setCompare(on, version) {
     var options = availableCompare();
     if (version) state.compareVersion = version;
@@ -793,10 +1153,8 @@ footer a { color: var(--accent); }
       toggle.checked = state.compareOn;
       toggle.setAttribute("aria-checked", state.compareOn ? "true" : "false");
     }
-    if (select) {
-      select.disabled = !options.length;
-      if (state.compareVersion) select.value = state.compareVersion;
-    }
+    if (select && state.compareVersion) select.value = state.compareVersion;
+    syncCompareAvailability();
     renderAll();
   }
 
@@ -827,7 +1185,7 @@ footer a { color: var(--accent); }
       opt.textContent = "No other versions";
       opt.value = "";
       select.appendChild(opt);
-      select.disabled = true;
+      syncCompareAvailability();
       return;
     }
     options.forEach(function (v) {
@@ -840,8 +1198,8 @@ footer a { color: var(--accent); }
       current = options[0].id;
     }
     select.value = current;
-    select.disabled = false;
     state.compareVersion = current;
+    syncCompareAvailability();
   }
 
   function bindControls() {
@@ -868,17 +1226,39 @@ footer a { color: var(--accent); }
     var toggle = document.getElementById("compare-toggle");
     var select = document.getElementById("compare-version");
     fillSelect();
-    if (!availableCompare().length && toggle) {
-      toggle.disabled = true;
-      toggle.setAttribute("aria-disabled", "true");
+    syncCompareAvailability();
+    function guardMuted(ev) {
+      if (!isMuted(ev.currentTarget)) return false;
+      ev.preventDefault();
+      ev.stopPropagation();
+      showCompareStatus();
+      return true;
     }
     if (toggle) {
-      toggle.addEventListener("change", function () {
+      toggle.addEventListener("click", guardMuted);
+      toggle.addEventListener("keydown", function (ev) {
+        if (ev.key === " " || ev.key === "Enter") guardMuted(ev);
+      });
+      toggle.addEventListener("change", function (ev) {
+        if (isMuted(toggle)) {
+          ev.preventDefault();
+          toggle.checked = false;
+          toggle.setAttribute("aria-checked", "false");
+          return;
+        }
         setCompare(toggle.checked, select ? select.value : null);
       });
     }
     if (select) {
+      select.addEventListener("mousedown", guardMuted);
+      select.addEventListener("keydown", function (ev) {
+        if (isMuted(select) && ev.key !== "Tab") {
+          ev.preventDefault();
+          showCompareStatus();
+        }
+      });
       select.addEventListener("change", function () {
+        if (isMuted(select)) return;
         setCompare(state.compareOn || (toggle && toggle.checked), select.value);
       });
     }
@@ -893,6 +1273,7 @@ footer a { color: var(--accent); }
       .then(function (extra) {
         mergeFetched(extra);
         fillSelect();
+        syncCompareAvailability();
         renderAll();
       })
       .catch(function () { /* file:// or offline: embedded data is enough */ });

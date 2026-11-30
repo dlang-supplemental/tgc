@@ -120,45 +120,47 @@ def render_versions_html(versions: list[dict], current: str) -> str:
             f'<td><a href="{html.escape(name)}/results.json">results.json</a></td>'
             "</tr>"
         )
+    css = rr.read_asset("report.css")
+    theme_init = rr.read_asset("theme-init.js")
+    theme_js = rr.read_asset("theme.js")
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-view-check-page="document">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tgc benchmark reports by version</title>
+<script>
+{theme_init}
+</script>
 <style>
-:root {{ --ink:#1c1917; --muted:#57534e; --bg:#f7f4ef; --card:#fffdf8; --line:#e7e0d6; --accent:#1d4e89; }}
-* {{ box-sizing: border-box; }}
-body {{
-  margin: 0;
-  color: var(--ink);
-  background: var(--bg);
-  font: 16px/1.5 ui-sans-serif, system-ui, "Segoe UI", sans-serif;
-}}
-.wrap {{ max-width: 72rem; margin: 2rem auto; padding: 0 1.25rem 3rem; }}
-h1 {{ letter-spacing: -0.02em; }}
-a {{ color: var(--accent); }}
-.table-wrap {{ overflow-x: auto; }}
-table {{ border-collapse: collapse; width: 100%; background: var(--card); border: 1px solid var(--line); }}
-th, td {{ text-align: left; padding: 0.5rem 0.65rem; border-bottom: 1px solid var(--line); vertical-align: top; }}
-thead th {{ background: #f3efe8; }}
+{css}
 td:nth-child(6) {{ font-size: 0.92rem; }}
 </style>
 </head>
 <body>
-<div class="wrap">
-<h1>tgc benchmark reports by version</h1>
-<p>Each version keeps its own report, so a new run never overwrites an earlier one.
-The <a href="./">latest report</a> is also served at the site root.
+<header>
+  <div class="wrap header-inner">
+    <div class="header-copy">
+      <h1>tgc benchmark reports by version</h1>
+      <p>Each version keeps its own report, so a new run never overwrites an earlier one.</p>
+    </div>
+    {rr.THEME_TOGGLE_HTML}
+  </div>
+</header>
+<main class="wrap">
+<p>The <a href="./">latest report</a> is also served at the site root.
 Every page can compare itself with another saved version and switch between per-item and section-normalized bar scales.</p>
-<div class="table-wrap"><table>
+<div class="table-wrap"><table class="versions-index">
 <thead><tr>
   <th>Version</th><th>Release tag</th><th>Changelog</th><th>Commit</th>
   <th>Generated (UTC)</th><th>What changed</th><th>Raw data</th>
 </tr></thead>
 <tbody>{''.join(rows)}</tbody>
 </table></div>
-</div>
+</main>
+<script>
+{theme_js}
+</script>
 </body>
 </html>
 """

@@ -542,6 +542,19 @@ def load_compare_data(path: Path | None) -> list[dict[str, Any]]:
     return []
 
 
+
+THEME_TOGGLE_HTML = """<button type="button" class="theme-toggle" id="theme-toggle" aria-pressed="false" aria-label="Switch to dark theme" title="Switch to dark theme">
+  <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/>
+    <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+  </svg>
+  <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+</button>
+"""
+
+
 def read_asset(name: str) -> str:
     path = HERE / name
     if not path.exists():
@@ -587,6 +600,8 @@ def render_html(
     version_meta = meta.get("version_meta") or default_meta(version)
     css = read_asset("report.css")
     js = read_asset("report.js")
+    theme_init = read_asset("theme-init.js")
+    theme_js = read_asset("theme.js")
 
     version_parts = []
     if version:
@@ -765,18 +780,22 @@ def render_html(
     payload_json = json_for_script(payload)
 
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-view-check-page="document">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(page_title)}</title>
+<script>
+{theme_init}
+</script>
 <style>
 {css}
 </style>
 </head>
 <body>
 <header>
-  <div class="wrap">
+  <div class="wrap header-inner">
+    <div class="header-copy">
     <h1>tgc benchmark report</h1>
     <p>Thread-local GC (<code>tgc</code>) versus druntime's default stop-the-world collector (<code>conservative</code>).</p>
     <div class="meta">
@@ -787,6 +806,8 @@ def render_html(
       <span><a href="results.json">results.json</a></span>
       {version_html}
     </div>
+    </div>
+    {THEME_TOGGLE_HTML}
   </div>
 </header>
 <div class="controls" role="region" aria-label="Chart scale and version comparison">
@@ -796,13 +817,15 @@ def render_html(
       <button type="button" role="tab" id="scale-section" aria-selected="false">Section-normalized scale</button>
     </div>
     <div class="compare-controls">
-      <label class="compare-toggle">
-        <input type="checkbox" id="compare-toggle" role="switch" aria-checked="false">
+      <label class="compare-toggle" id="compare-toggle-label">
+        <input type="checkbox" id="compare-toggle" role="switch" aria-checked="false" aria-describedby="compare-unavailable-tip">
         <span>Compare with</span>
       </label>
-      <select id="compare-version" aria-label="Comparison version" disabled>
+      <select id="compare-version" aria-label="Comparison version" aria-describedby="compare-unavailable-tip">
         <option value="">No other versions</option>
       </select>
+      <span id="compare-unavailable-tip" class="compare-tip" role="tooltip">No other saved versions are available to compare.</span>
+      <span id="compare-status" class="compare-status" role="status" hidden></span>
       <span class="compare-hint">When on, the other version's tgc numbers and speedup sit next to each row.</span>
     </div>
   </div>
@@ -836,6 +859,9 @@ def render_html(
   </p>
 </footer>
 <script type="application/json" id="tgc-report-data">{payload_json}</script>
+<script>
+{theme_js}
+</script>
 <script>
 {js}
 </script>
