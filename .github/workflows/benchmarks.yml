@@ -314,11 +314,16 @@ jobs:
 
       - name: Render HTML report
         run: |
+          ver="v$(sed -n 's/^version "\(.*\)"/\1/p' dub.sdl)"
           python3 benchmarks/render_report.py \
             --input artifacts \
             --output site \
+            --version "$ver" \
+            --versions-href versions.html \
             --commit "${{ github.sha }}" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          # Freeze this run under /$ver/ and keep every earlier version's page.
+          python3 benchmarks/build_versions.py --site site --history benchmarks/history --current "$ver"
 
       - uses: actions/upload-artifact@v7
         with:

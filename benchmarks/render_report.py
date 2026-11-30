@@ -46,6 +46,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--output", required=True, type=Path, help="Output directory (index.html + results.json)")
     p.add_argument("--commit", default="", help="Git commit SHA")
     p.add_argument("--run-url", default="", help="CI workflow run URL")
+    p.add_argument("--version", default="", help="tgc version this report measures (e.g. v0.2.0)")
+    p.add_argument("--versions-href", default="", help="Link to the page listing every version's report")
     return p.parse_args()
 
 
@@ -273,6 +275,14 @@ def render_html(pairs: list[dict[str, Any]], meta: dict[str, Any]) -> str:
     run_url = meta.get("run_url") or ""
     n_results = meta.get("n_results") or 0
     short = commit[:7] if commit else ""
+    version = meta.get("version") or ""
+    versions_href = meta.get("versions_href") or ""
+    version_parts = []
+    if version:
+        version_parts.append(f"<span>Version <code>{esc(version)}</code></span>")
+    if versions_href:
+        version_parts.append(f'<span><a href="{esc(versions_href)}">All versions</a></span>')
+    version_html = "".join(version_parts)
 
     # Headline cards: stall on a few representative platforms (LDC x64 / arm64)
     headline_jobs = []
@@ -562,6 +572,7 @@ footer a {{ color: var(--accent); }}
       <span>Generated {esc(generated)}</span>
       <span>{n_results} result files</span>
       <span><a href="results.json">results.json</a></span>
+      {version_html}
     </div>
   </div>
 </header>
@@ -608,6 +619,7 @@ def main() -> int:
         "generated_at": generated,
         "commit": commit,
         "run_url": args.run_url,
+        "version": args.version,
         "notes": [NOTES],
         "results": [{k: v for k, v in r.items() if k != "_source"} for r in results],
     }
@@ -623,6 +635,8 @@ def main() -> int:
             "commit": commit,
             "run_url": args.run_url,
             "n_results": len(results),
+            "version": args.version,
+            "versions_href": args.versions_href,
         },
     )
     index_path = args.output / "index.html"

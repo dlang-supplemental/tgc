@@ -3,7 +3,7 @@ description "Opt-in thread-local garbage collector for D - per-thread heaps with
 authors "amdphreak"
 copyright "Copyright (c) 2026, dlang-supplemental contributors"
 license "BSL-1.0"
-version "0.1.2"
+version "0.2.0"
 
 importPaths "source"
 
