@@ -695,16 +695,15 @@ footer a:focus-visible,
 .callout a:focus-visible {
   color: var(--link-hover);
 }
-.compare-toggle:hover,
-.compare-toggle:focus-within {
-  background: var(--control-hover-bg);
-  border-radius: 6px;
-  padding: 0.15rem 0.35rem;
-  margin: -0.15rem -0.35rem;
-}
 .compare-toggle:hover input:not([aria-disabled="true"]),
 .compare-toggle input:focus-visible {
+  background: var(--control-hover-bg);
   border-color: var(--control-line-hover);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-line) 45%, transparent);
+}
+.compare-toggle:hover input:checked:not([aria-disabled="true"]),
+.compare-toggle input:checked:focus-visible {
+  background: var(--tab-active-hover-bg);
+  border-color: var(--tab-active-hover-bg);
 }
 
