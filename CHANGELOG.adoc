@@ -1,5 +1,23 @@
 = changelog
 
+== 0.2.0 - 2026-11-29
+
+=== Per-thread pool allocator replaces malloc + linked list
+
+* Each thread's heap is now OS-backed pools (`mmap` / `VirtualAlloc`) with power-of-two size classes (16 to 2048 bytes), page runs for large blocks, a sorted pool index for pointer lookup, and a mark bitmap. No per-object `malloc`; `GC.sizeOf`, `addrOf`, and `query` no longer walk a list.
+* Marking uses an explicit mark stack, so it is linear in the live heap. Sweep runs every finalizer first, then frees, so finalizers can call `GC.free`.
+* Struct and class destructors (including struct arrays) run, using druntime's block metadata the same way the conservative GC does.
+* Appendable arrays record their used length in the block, so `~=` grows in place and `capacity`, `reserve`, `extend`, and `realloc` grow and shrink in place.
+* TLS globals and suspended fibers' stacks are now scanned.
+* `malloc(0)` returns null, oversized requests return null or raise out-of-memory instead of wrapping, and `removeRoot` / `removeRange` ignore unknown pointers.
+* When a thread exits, its heap is handed to the main thread's heap (finalizers run at the main thread's next collection) instead of being freed while other threads may still use it. `GC.free` of another thread's block is deferred.
+* New `test/tgc_correctness.d` (17 tests) and `benchmarks/micro.d` (`microbench` DUB config).
+* The responsiveness demo exits non-zero on FAIL and keeps the worker busy until enough main-thread ticks are sampled (capped at 10 extra seconds).
+
+=== Versioned benchmark pages
+
+* Each version's CI report is published under `/v<version>/`; the site root shows the latest and `versions.html` lists every version. The v0.1.2 report is frozen in `benchmarks/history/v0.1.2/`. Local before/after numbers are in `benchmarks/history/README.adoc`.
+
 == 2026-11-29
 
 === Multi-pass CI benchmarks and GitHub Pages report

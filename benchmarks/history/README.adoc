@@ -1,0 +1,47 @@
+= Benchmark history
+
+Each subfolder is a frozen copy of the CI report for that version. CI publishes the current version's report next to them under `/v<version>/` on GitHub Pages.
+
+== v0.1.2 to v0.2.0, local Windows run (2026-11-29)
+
+Host: Ryzen 7 5700G, Windows 11 Pro, 64 GB. LDC 1.42.0 (front end 2.112.1, LLVM 21.1.8), `--build=release`, x64. Both versions were run on the same machine the same day. The conservative column comes from the v0.1.2-era run (the v0.2.0-era conservative run was noisier on the same host; its numbers are in brackets).
+
+=== `benchmarks/bench.d` (`benchmark` config, median of 5 passes)
+
+[cols="2,1,1,1"]
+|===
+|Metric |tgc v0.1.2 |tgc v0.2.0 |conservative
+
+|Worst main-thread stall
+|1.05 ms
+|1.37 ms
+|139.8 ms [189.2 ms]
+
+|Single-thread allocation
+|0.50 M allocs/s (879.5 ms)
+|14.7 M allocs/s (29.9 ms)
+|73.4 M allocs/s (6.0 ms) [52.7 M/s]
+
+|Parallel allocation, 4 threads
+|0.55 M allocs/s (1593.5 ms)
+|74.7 M allocs/s (11.8 ms)
+|33.2 M allocs/s (26.5 ms) [27.5 M/s]
+|===
+
+=== `benchmarks/micro.d` (`microbench` config, median; tgc 3 passes, conservative 5)
+
+[cols="2,1,1,1"]
+|===
+|Metric |tgc v0.1.2 |tgc v0.2.0 |conservative
+
+|Allocate 32 B |78.5 ns |16.8 ns |26.1 ns
+|Allocate 64 B |77.1 ns |23.3 ns |27.4 ns
+|`GC.collect()`, 1,000 live |13.6 ms |0.018 ms |0.186 ms
+|`GC.collect()`, 5,000 live |147.8 ms |0.057 ms |0.726 ms
+|`GC.collect()`, 20,000 live |2,144 ms |0.266 ms |2.70 ms
+|`GC.sizeOf` |39,837 ns |10.8 ns |14.3 ns
+|20,000 `~=` appends |364.6 ms, 20,000 moves |0.43 ms, 8 moves |0.39 ms, 8 moves
+|Responsiveness worst tick |timed out (> 300 s) |1.08 ms |3.41 ms
+|===
+
+Single-thread throughput is still below the conservative GC: its timed region includes `GC.collect()` reclaiming (and unmapping) the large array left by the previous stall test's exited worker thread, which the conservative GC keeps mapped.

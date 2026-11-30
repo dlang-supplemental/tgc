@@ -3,9 +3,9 @@
  *
  * Each attached thread owns a private heap made of OS-backed pools
  * (see `core.internal.gc.impl.tgc.pool`). Collection marks and sweeps only
- * the calling thread's heap, from that thread's registers, stack (and the
- * stacks of fibers it is currently nested in), TLS, and the global
- * roots/ranges. It never calls `thread_suspendAll`, so a worker collecting
+ * the calling thread's heap, from that thread's registers, stack, the
+ * stacks of fibers it is nested in, suspended fibers' saved stacks, TLS,
+ * and the global roots/ranges. It never calls `thread_suspendAll`, so a worker collecting
  * never pauses the UI thread.
  *
  * Allocation:

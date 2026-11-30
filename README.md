@@ -76,10 +76,22 @@ dub build --config=benchmark --build=release
 
 Or in one step per collector: `dub run --config=benchmark --build=release -- --DRT-gcopt=gc:tgc --passes=5`.
 
+Allocator micro-benchmarks (small-object allocation, `GC.collect()` at 1k/5k/20k live blocks, `GC.sizeOf`, `~=` appends):
+
+```shell
+dub build --config=microbench --build=release
+./tgc-microbench --DRT-gcopt=gc:tgc --gc-name=tgc
+./tgc-microbench --DRT-gcopt=gc:conservative --gc-name=conservative
+```
+
+Each version keeps its own CI report at `https://dlang-supplemental.github.io/tgc/v<version>/`; the site root shows the latest and `versions.html` lists them all. Frozen reports for earlier versions live in `benchmarks/history/`.
+
 ## Requirements
 
 * DMD 2.112+ or LDC with pluggable GC + `registerGCFactory` thread init hook (same era as SymGC integration).
-* Prefer message passing / ownership transfer across threads; unrestricted shared mutable GC pointers are unsupported in v1.
+* A block belongs to the thread that allocated it, and only that thread's roots keep it alive. Before handing a GC pointer to another thread, pin it with `GC.addRoot` (global roots are scanned by every heap) or keep a reference on the owning thread until the receiver is done.
+* `std.concurrency` message passing is not safe under tgc yet: message nodes are allocated on the sender's heap but only referenced from the receiver's mailbox.
+* `GC.free` of another thread's block is deferred to the owner's next collection. When a thread exits, its heap is handed to the main thread's heap, which finalizes and reclaims what is unreachable.
 * Upstream prototype: [dlang/dmd#23514](https://github.com/dlang/dmd/pull/23514)
 
 ## Learn the code
