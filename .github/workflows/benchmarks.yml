@@ -166,7 +166,7 @@ jobs:
           if errorlevel 1 exit /b 1
           where ldc2
           ldc2 --version
-          ldc2 -mtriple=aarch64-windows-msvc -O2 -release -I=source -of=tgc-benchmark.exe benchmarks/bench.d source/tgc/package.d source/tgc/gcobj.d source/core/internal/gc/impl/tgc/gc.d source/core/internal/gc/impl/tgc/pool.d
+          ldc2 -mtriple=aarch64-windows-msvc -O2 -release -I=source -of=tgc-benchmark.exe benchmarks/bench.d source/tgc/package.d source/tgc/gcobj.d source/tgc/region.d source/tgc/concurrency.d source/core/internal/gc/impl/tgc/gc.d source/core/internal/gc/impl/tgc/pool.d
           "@
           $scriptPath = Join-Path $env:RUNNER_TEMP 'tgc-bench-win-arm64.cmd'
           [IO.File]::WriteAllText($scriptPath, $script.Trim(), (New-Object System.Text.UTF8Encoding $false))
@@ -319,11 +319,11 @@ jobs:
             --input artifacts \
             --output site \
             --version "$ver" \
-            --versions-href versions.html \
+            --versions-href ../ \
             --commit "${{ github.sha }}" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           # Freeze this run under /$ver/, re-render every history results.json
-          # with compare-toggle and scale-tab UI, and write versions.html / versions.json.
+          # with compare-toggle and scale-tab UI, and write the root index.html / versions.json.
           python3 benchmarks/build_versions.py --site site --history benchmarks/history --current "$ver"
 
       - uses: actions/upload-artifact@v7

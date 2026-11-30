@@ -135,11 +135,11 @@ jobs:
           if errorlevel 1 exit /b 1
           where ldc2
           ldc2 --version
-          ldc2 -mtriple=aarch64-windows-msvc -unittest -main -g -d-version=Tgc_default -I=source -of=tgc-test-default.exe source/tgc/package.d source/tgc/gcobj.d source/core/internal/gc/impl/tgc/gc.d source/core/internal/gc/impl/tgc/pool.d test/tgc_smoke.d test/tgc_responsiveness.d test/tgc_correctness.d
+          ldc2 -mtriple=aarch64-windows-msvc -unittest -main -g -d-version=Tgc_default -I=source -of=tgc-test-default.exe source/tgc/package.d source/tgc/gcobj.d source/tgc/region.d source/tgc/concurrency.d source/core/internal/gc/impl/tgc/gc.d source/core/internal/gc/impl/tgc/pool.d test/tgc_smoke.d test/tgc_responsiveness.d test/tgc_correctness.d test/tgc_regions.d
           if errorlevel 1 exit /b 1
           .\\tgc-test-default.exe
           if errorlevel 1 exit /b 1
-          ldc2 -mtriple=aarch64-windows-msvc -unittest -main -g -I=source -of=tgc-test-rtflag.exe source/tgc/package.d source/tgc/gcobj.d source/core/internal/gc/impl/tgc/gc.d source/core/internal/gc/impl/tgc/pool.d test/tgc_smoke.d test/tgc_responsiveness.d test/tgc_correctness.d
+          ldc2 -mtriple=aarch64-windows-msvc -unittest -main -g -I=source -of=tgc-test-rtflag.exe source/tgc/package.d source/tgc/gcobj.d source/tgc/region.d source/tgc/concurrency.d source/core/internal/gc/impl/tgc/gc.d source/core/internal/gc/impl/tgc/pool.d test/tgc_smoke.d test/tgc_responsiveness.d test/tgc_correctness.d test/tgc_regions.d
           if errorlevel 1 exit /b 1
           .\\tgc-test-rtflag.exe --DRT-gcopt=gc:tgc
           "@
