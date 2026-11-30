@@ -31,6 +31,7 @@
 * Each version's CI report is published under `/v<version>/`; the site root shows the latest and `versions.html` lists every version. The v0.1.2 report is frozen in `benchmarks/history/v0.1.2/`. Local before/after numbers are in `benchmarks/history/README.adoc`.
 * Each versioned page names its release tag (linking to the GitHub release), links to that version's changelog entry, and opens with a short summary of the architectural change behind the numbers. Metadata lives in `benchmarks/history/versions.json`.
 * A Compare-with toggle places another saved version's tgc results and speedup/delta beside each row and bar, so long sections can be compared without flipping pages. Bar charts offer a default per-item scale tab and a section-normalized scale tab (like units only). Older history pages are re-rendered with the same controls.
+* Report colors distinguish collectors as series A vs B (cobalt for tgc, ochre for conservative, violet for a compared version) instead of red vs green. Known measurement artifacts are flagged on the affected rows: from v0.2.0, `single_thread_throughput` includes a 256 MiB unmap carry-over from the preceding stall test.
 
 == 2026-11-29
 

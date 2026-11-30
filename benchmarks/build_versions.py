@@ -186,6 +186,7 @@ def main() -> int:
 
     meta_path = args.meta or (args.history / "versions.json")
     catalog = rr.load_meta_catalog(meta_path)
+    caveats = rr.load_caveats(meta_path)
 
     sources = collect_version_dirs(site, args.history, current)
     summaries: list[dict] = []
@@ -201,7 +202,7 @@ def main() -> int:
         rr.ensure_version_field(src / "results.json", name)
         summaries.append(rr.summarize_bundle(bundle, catalog))
 
-    compare_payload = {"schema_version": 1, "versions": summaries}
+    compare_payload = {"schema_version": 1, "versions": summaries, "caveats": caveats}
     (site / "versions.json").write_text(
         json.dumps(compare_payload, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -226,6 +227,7 @@ def main() -> int:
             data_href=data_href,
             catalog=catalog,
             compare=summaries,
+            caveats=caveats,
             html_only=True,
         )
         if args.update_history and args.history.exists():
@@ -240,6 +242,7 @@ def main() -> int:
                     data_href=data_href,
                     catalog=catalog,
                     compare=summaries,
+                    caveats=caveats,
                     html_only=True,
                 )
 
@@ -255,6 +258,7 @@ def main() -> int:
         data_href="versions.json",
         catalog=catalog,
         compare=summaries,
+        caveats=caveats,
         html_only=True,
     )
 

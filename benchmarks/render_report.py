@@ -121,7 +121,10 @@ def load_bundle(path: Path) -> dict[str, Any]:
 
 
 def load_meta_catalog(path: Path | None) -> dict[str, dict[str, Any]]:
-    if path is None or not path.exists():
+    if path is None:
+        return {}
+    path = Path(path)
+    if not path.exists():
         return {}
     data = load_json(path)
     if not data:
@@ -131,6 +134,92 @@ def load_meta_catalog(path: Path | None) -> dict[str, dict[str, Any]]:
         if isinstance(entry, dict) and entry.get("id"):
             catalog[str(entry["id"])] = entry
     return catalog
+
+
+
+def load_caveats(path: Path | None) -> list[dict[str, Any]]:
+    if path is None:
+        return []
+    path = Path(path)
+    if not path.exists():
+        return []
+    data = load_json(path)
+    if not data:
+        return []
+    return [c for c in (data.get("caveats") or []) if isinstance(c, dict) and c.get("id")]
+
+
+def version_tuple(name: str) -> tuple:
+    parts = []
+    for piece in name.lstrip("vV").replace("-", ".").split("."):
+        parts.append((0, int(piece)) if piece.isdigit() else (1, piece))
+    return tuple(parts)
+
+
+def caveat_applies(caveat: dict[str, Any], version: str, bench: str | None = None, collector: str | None = None) -> bool:
+    benches = caveat.get("benchmarks") or []
+    if bench and benches and bench not in benches:
+        return False
+    collectors = caveat.get("collectors") or []
+    if collector and collectors and collector not in collectors:
+        return False
+    ids = caveat.get("applies_to_versions") or []
+    if ids:
+        return version in ids
+    since = str(caveat.get("since_version") or "")
+    until = str(caveat.get("until_version") or "")
+    if since:
+        if not version or version_tuple(version) < version_tuple(since):
+            return False
+    if until:
+        if version and version_tuple(version) >= version_tuple(until):
+            return False
+    return True
+
+
+def caveats_for(
+    caveats: list[dict[str, Any]],
+    version: str,
+    bench: str | None = None,
+    collector: str | None = None,
+) -> list[dict[str, Any]]:
+    return [c for c in caveats if caveat_applies(c, version, bench, collector)]
+
+
+def caveat_banner(caveats: list[dict[str, Any]]) -> str:
+    if not caveats:
+        return ""
+    blocks = []
+    for c in caveats:
+        pills = []
+        badge = c.get("badge") or "Caveat"
+        title = c.get("title") or ""
+        pills.append(f'<span class="caveat-pill">{esc(badge)}</span>')
+        if title and title != badge:
+            pills.append(f'<span class="caveat-pill">{esc(title)}</span>')
+        summary = c.get("summary") or title
+        detail = c.get("detail") or ""
+        blocks.append(
+            '<aside class="caveat" aria-label="Measurement caveat">'
+            f'<p class="caveat-pills">{"".join(pills)}</p>'
+            + (f"<p><strong>{esc(summary)}</strong></p>" if summary else "")
+            + (f"<p>{esc(detail)}</p>" if detail else "")
+            + "</aside>"
+        )
+    return "".join(blocks)
+
+
+def caveat_heading_pills(caveats: list[dict[str, Any]]) -> str:
+    if not caveats:
+        return ""
+    parts = []
+    for c in caveats:
+        badge = c.get("badge") or "Caveat"
+        parts.append(f'<span class="caveat-pill">{esc(badge)}</span>')
+        title = c.get("title") or ""
+        if title and title != badge:
+            parts.append(f'<span class="caveat-pill">{esc(title)}</span>')
+    return "".join(parts)
 
 
 def default_meta(version: str) -> dict[str, Any]:
@@ -277,7 +366,15 @@ def esc(s: Any) -> str:
     return html.escape("" if s is None else str(s), quote=True)
 
 
-def bar_row(label: str, tgc: float | None, cons: float | None, unit: str, higher_is_better: bool, kind: str = "") -> str:
+def bar_row(
+    label: str,
+    tgc: float | None,
+    cons: float | None,
+    unit: str,
+    higher_is_better: bool,
+    kind: str = "",
+    tgc_caveat: bool = False,
+) -> str:
     values = [v for v in (tgc, cons) if v is not None and v > 0]
     peak = max(values) if values else 1.0
 
@@ -285,14 +382,16 @@ def bar_row(label: str, tgc: float | None, cons: float | None, unit: str, higher
         if val is None:
             return '<div class="bar-track"><span class="bar missing">no data</span></div>'
         width = max(2.0, min(100.0, (val / peak) * 100.0))
+        extra = " caveat" if "tgc" in kind_cls and tgc_caveat else ""
         return (
             '<div class="bar-track">'
-            f'<span class="bar {kind_cls}" style="width:{width:.1f}%">{esc(fmt_num(val, unit))}</span>'
+            f'<span class="bar {kind_cls}{extra}" style="width:{width:.1f}%">{esc(fmt_num(val, unit))}</span>'
             "</div>"
         )
 
+    pair_cls = "bar-pair caveat" if tgc_caveat else "bar-pair"
     return (
-        f'<div class="bar-pair">'
+        f'<div class="{pair_cls}">'
         f'<div class="bar-label">{esc(label)}</div>'
         f'<div class="bar-lines">'
         f'<div class="bar-line"><span class="who tgc">tgc</span>{bar(tgc, "tgc")}</div>'
@@ -566,6 +665,7 @@ def render_html(
         title = info.get("title") or name
         unit = info.get("unit") or ""
         higher = bool(info.get("higher_is_better"))
+        applied = caveats_for(meta.get("caveats") or [], version, name, "tgc")
         rows_html = []
         bars = []
         for g in pairs:
@@ -596,6 +696,7 @@ def render_html(
                     unit,
                     higher,
                     name,
+                    tgc_caveat=bool(applied),
                 )
             )
 
@@ -614,9 +715,11 @@ def render_html(
             )
 
         direction = "higher is better" if higher else "lower is better"
+        section_cls = "bench caveat" if applied else "bench"
         sections.append(
-            f"<section class='bench' id='{esc(name)}' data-bench='{esc(name)}' data-unit='{esc(unit)}'>"
-            f"<h2>{esc(title)}</h2>"
+            f"<section class='{section_cls}' id='{esc(name)}' data-bench='{esc(name)}' data-unit='{esc(unit)}'>"
+            f"<h2>{esc(title)}{caveat_heading_pills(applied)}</h2>"
+            f"{caveat_banner(applied)}"
             f"<p class='muted'>Primary unit: {esc(unit or 'value')}. {esc(direction)}. "
             "Numbers stay in their natural units; use the scale tabs to change only the bar widths.</p>"
             "<div class='table-wrap'><table class='cmp'>"
@@ -707,6 +810,11 @@ def render_html(
 <main class="wrap">
   {callout_html}
   <p class="note">{esc(NOTES)}</p>
+  <p class="series-legend" aria-label="Series colors">
+    <span><span class="swatch tgc"></span>tgc (this version)</span>
+    <span><span class="swatch cons"></span>conservative</span>
+    <span class="compare-only"><span class="swatch cmp"></span>tgc (compare version)</span>
+  </p>
   <h2>Headline: worst main-thread stall</h2>
   <p class="muted">While a worker thread allocates and calls <code>GC.collect()</code>, the main thread ticks with a 1&nbsp;ms sleep and records the worst tick. Lower is better. This is tgc's core advantage over a process-wide stop-the-world collector.</p>
   <div class="cards">{''.join(cards) if cards else '<p class="muted">No headline platforms were present in this run.</p>'}</div>
@@ -749,10 +857,12 @@ def write_report(
     n_results: int,
     catalog: dict[str, dict[str, Any]],
     compare: list[dict[str, Any]],
+    caveats: list[dict[str, Any]] | None = None,
     results_payload: dict[str, Any] | None = None,
     html_only: bool = False,
 ) -> Path:
     version_meta = meta_for(version, catalog)
+    caveat_list = list(caveats or [])
     report_data = {
         "version": version,
         "versionsHref": versions_href,
@@ -761,6 +871,7 @@ def write_report(
         "benches": bench_list(pairs),
         "platforms": report_platforms(pairs),
         "compare": [c for c in compare if c.get("id") and c.get("id") != version and c.get("platforms")],
+        "caveats": caveat_list,
     }
     output.mkdir(parents=True, exist_ok=True)
     if results_payload is not None and not html_only:
@@ -785,6 +896,7 @@ def write_report(
             "version": version,
             "versions_href": versions_href,
             "version_meta": version_meta,
+            "caveats": caveat_list,
         },
         report_data=report_data,
     )
@@ -802,6 +914,7 @@ def render_from_bundle(
     data_href: str = "",
     catalog: dict[str, dict[str, Any]] | None = None,
     compare: list[dict[str, Any]] | None = None,
+    caveats: list[dict[str, Any]] | None = None,
     html_only: bool = True,
 ) -> Path:
     results = list(bundle.get("results") or [])
@@ -819,6 +932,7 @@ def render_from_bundle(
         n_results=len(results),
         catalog=catalog or {},
         compare=compare or [],
+        caveats=caveats or [],
         results_payload=None if html_only else bundle,
         html_only=html_only,
     )
@@ -827,6 +941,7 @@ def render_from_bundle(
 def main() -> int:
     args = parse_args()
     catalog = load_meta_catalog(args.meta)
+    caveats = load_caveats(args.meta)
     compare = load_compare_data(args.compare_data)
 
     if args.from_results:
@@ -840,6 +955,7 @@ def main() -> int:
             data_href=args.data_href,
             catalog=catalog,
             compare=compare,
+            caveats=caveats,
             html_only=args.html_only,
         )
         print(f"wrote {index_path}")
@@ -881,6 +997,7 @@ def main() -> int:
         n_results=len(results),
         catalog=catalog,
         compare=compare,
+        caveats=caveats,
         results_payload=payload,
         html_only=args.html_only,
     )

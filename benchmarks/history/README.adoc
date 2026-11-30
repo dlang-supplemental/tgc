@@ -61,7 +61,7 @@ Single-thread throughput is still below the conservative GC: its timed region in
 |The next `GC.collect()` |≈0.05 ms |≈0.03 ms
 |===
 
-So about 20–25 ms of tgc's single-thread wall time on Windows is the OS returning memory the previous test left behind, not allocation work. The conservative GC keeps that memory mapped, so it does not pay this inside the timed region. Reports should flag the single-thread row as including this carry-over.
+So about 20–25 ms of tgc's single-thread wall time on Windows is the OS returning memory the previous test left behind, not allocation work. The conservative GC keeps that memory mapped, so it does not pay this inside the timed region. Reports should flag the single-thread row as including this carry-over. The generated report marks that row with a Confounded / Includes prior-test unmap caveat (see `versions.json`).
 
 == v0.2.0 shared regions vs v0.2.0 without them, local Windows run (2026-11-29)
 

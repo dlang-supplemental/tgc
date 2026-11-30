@@ -123,22 +123,77 @@
     return (data.compare || []).filter(function (v) { return v.id && v.id !== cur; });
   }
 
+  function versionTuple(name) {
+    var out = [];
+    String(name || "").replace(/^v/i, "").replace(/-/g, ".").split(".").forEach(function (piece) {
+      out.push(/^\d+$/.test(piece) ? [0, Number(piece)] : [1, piece]);
+    });
+    return out;
+  }
+
+  function versionAtLeast(name, min) {
+    if (!name || !min) return false;
+    var a = versionTuple(name);
+    var b = versionTuple(min);
+    var n = Math.max(a.length, b.length);
+    for (var i = 0; i < n; i++) {
+      var av = a[i] || [0, 0];
+      var bv = b[i] || [0, 0];
+      if (av[0] !== bv[0]) return av[0] > bv[0];
+      if (av[1] < bv[1]) return false;
+      if (av[1] > bv[1]) return true;
+    }
+    return true;
+  }
+
+  function caveatApplies(caveat, version, bench, collector) {
+    if (!caveat) return false;
+    var benches = caveat.benchmarks || [];
+    if (bench && benches.length && benches.indexOf(bench) < 0) return false;
+    var collectors = caveat.collectors || [];
+    if (collector && collectors.length && collectors.indexOf(collector) < 0) return false;
+    var ids = caveat.applies_to_versions || [];
+    if (ids.length) return ids.indexOf(version) >= 0;
+    if (caveat.since_version && !versionAtLeast(version, caveat.since_version)) return false;
+    if (caveat.until_version && versionAtLeast(version, caveat.until_version)) return false;
+    return !!version || (!caveat.since_version && !ids.length);
+  }
+
+  function caveatsFor(version, bench, collector) {
+    return (data.caveats || []).filter(function (c) {
+      return caveatApplies(c, version, bench, collector);
+    });
+  }
+
+  function caveatPills(caveats) {
+    var html = [];
+    caveats.forEach(function (c) {
+      var badge = c.badge || "Caveat";
+      var title = c.title || "";
+      html.push("<span class='caveat-pill'>" + esc(badge) + "</span>");
+      if (title && title !== badge) {
+        html.push("<span class='caveat-pill'>" + esc(title) + "</span>");
+      }
+    });
+    return html.length ? "<span class='caveat-pills'>" + html.join("") + "</span>" : "";
+  }
+
   function deltaBadge(cur, other, higher) {
     var d = deltaParts(cur, other, higher);
     if (!d) return "<span class='muted'>—</span>";
-    var cls = d.improved ? "improved" : "regressed";
-    return "<span class='delta-badge " + cls + "'><span class='times'>" + esc(d.times) +
+    return "<span class='delta-badge'><span class='times'>" + esc(d.times) +
       "</span><span class='pct'>" + esc(d.percent) + "</span></span>";
   }
 
-  function barLine(who, cls, value, unit, peak) {
+  function barLine(who, cls, value, unit, peak, caveat) {
+    var extra = caveat ? " caveat" : "";
     if (value == null || !isFinite(value)) {
       return "<div class='bar-line'><span class='who " + cls + "'>" + esc(who) +
         "</span><div class='bar-track'><span class='bar missing'>no data</span></div></div>";
     }
     var width = peak > 0 ? Math.max(2, Math.min(100, (value / peak) * 100)) : 2;
     return "<div class='bar-line'><span class='who " + cls + "'>" + esc(who) +
-      "</span><div class='bar-track'><span class='bar " + cls + "' style='width:" +
+      "</span><div class='bar-track'><span class='bar " + cls + extra + "' style='width:" +
       width.toFixed(1) + "%'>" + esc(fmtNum(value, unit)) + "</span></div></div>";
   }
 
@@ -178,18 +233,21 @@
         if (state.compareOn && cmp != null) itemVals.push(cmp);
         itemVals = itemVals.filter(function (v) { return v != null && v > 0; });
         var peak = state.scale === "section" ? sectionPeakVal : (itemVals.length ? Math.max.apply(null, itemVals) : 1);
-        var lines = barLine("tgc", "tgc", tgc, unit, peak);
+        var tgcCaveat = caveatsFor(data.version, name, "tgc").length > 0;
+        var cmpCaveat = state.compareOn && caveatsFor(state.compareVersion, name, "tgc").length > 0;
+        var lines = barLine("tgc", "tgc", tgc, unit, peak, tgcCaveat);
         if (state.compareOn) {
-          lines += barLine("tgc " + (state.compareVersion || ""), "cmp", cmp, unit, peak);
+          lines += barLine("tgc " + (state.compareVersion || ""), "cmp", cmp, unit, peak, cmpCaveat);
         }
-        lines += barLine("conservative", "cons", cons, unit, peak);
+        lines += barLine("conservative", "cons", cons, unit, peak, false);
         var ratio = ratioText(tgc, cons, higher, name);
         var extra = "";
         if (state.compareOn) {
           extra = "<div class='compare-only'>" + deltaBadge(tgc, cmp, higher) + "</div>";
         }
+        var pairClass = (tgcCaveat || cmpCaveat) ? "bar-pair caveat" : "bar-pair";
         html.push(
-          "<div class='bar-pair'>" +
+          "<div class='" + pairClass + "'>" +
             "<div class='bar-label'>" + esc(p.label) + "</div>" +
             "<div class='bar-lines'>" + lines + "</div>" +
             "<div class='bar-ratio'>" + esc(ratio) + extra + "</div>" +
@@ -243,6 +301,24 @@
     renderBars();
     renderCards();
     renderCompareCells();
+    renderCaveatChrome();
+  }
+
+  function renderCaveatChrome() {
+    document.querySelectorAll("section.bench[data-bench]").forEach(function (section) {
+      var name = section.getAttribute("data-bench");
+      var applied = caveatsFor(data.version, name, "tgc");
+      if (state.compareOn) {
+        applied = applied.concat(caveatsFor(state.compareVersion, name, "tgc"));
+      }
+      var seen = {};
+      applied = applied.filter(function (c) {
+        if (seen[c.id]) return false;
+        seen[c.id] = true;
+        return true;
+      });
+      section.classList.toggle("caveat", applied.length > 0);
+    });
   }
 
   function setScale(scale) {
