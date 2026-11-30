@@ -20,6 +20,14 @@ import core.memory;
 
 shared bool workerStop;
 shared size_t workerCollections;
+shared size_t mainTicks;
+
+/// The worker keeps going (up to `maxExtraStress`) until the main thread
+/// has sampled enough ticks, so a fast collector cannot finish before there
+/// is anything to measure. The cap keeps a stop-the-world GC, which can
+/// starve the main thread, from hanging the run.
+enum minTicks = 5;
+enum maxExtraStress = 10.seconds;
 
 enum stressRounds = 250;
 enum allocsPerRound = 60;
@@ -28,7 +36,11 @@ enum blockInts = 512;
 void workerStress()
 {
     int[][] keep;
-    foreach (round_; 0 .. stressRounds)
+    const deadline = MonoTime.currTime + maxExtraStress;
+    for (size_t round_ = 0;
+        round_ < stressRounds
+            || (atomicLoad(mainTicks) < minTicks && MonoTime.currTime < deadline);
+        round_++)
     {
         foreach (_; 0 .. allocsPerRound)
             keep ~= new int[blockInts];
@@ -44,11 +56,8 @@ unittest
 {
     enum tickSleepMsecs = 1;
     enum maxTickStall = 250.msecs;
-    // 50 x 1 ms sleeps is a lower bound only on slower hosts; a fast
-    // runner can finish the worker before the main thread accumulates
-    // that many ticks (seen on GitHub windows-11-arm). The stall bound
-    // is the actual tgc-vs-STW check; require only a handful of samples.
-    enum minTicks = 5;
+    // The worker runs until the main thread has ticked minTicks times, so
+    // the stall bound (the actual tgc-vs-STW check) always has samples.
     enum minWorkerCollections = stressRounds / 2;
 
     auto wt = new Thread(&workerStress);
@@ -67,6 +76,7 @@ unittest
         if (stall > worst)
             worst = stall;
         ticks++;
+        atomicStore(mainTicks, ticks);
     }
 
     wt.join();
