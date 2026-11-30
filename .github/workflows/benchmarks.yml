@@ -16,10 +16,11 @@
 # uploaded as artifacts, merged into an HTML report, and (on main)
 # published to GitHub Pages: https://dlang-supplemental.github.io/tgc/
 #
-# Action majors verified 2026-11-29 (Node 24): checkout@v7,
+# Action majors verified 2026-11-30 (Node 24): checkout@v7,
 # upload-artifact@v7, download-artifact@v8, configure-pages@v6,
 # upload-pages-artifact@v5, deploy-pages@v5, setup-dlang@v2,
-# setup-qemu-action@v4, vmactions/freebsd-vm@v1.
+# setup-qemu-action@v4, vmactions/freebsd-vm@v1, setup-node@v7,
+# pnpm/action-setup@v6.
 name: Benchmarks
 
 on:
@@ -197,7 +198,7 @@ jobs:
   linux-x86-ldc:
     name: linux-x86-ldc (debian testing)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -312,19 +313,28 @@ jobs:
           path: artifacts
           pattern: bench-*
 
-      - name: Render HTML report
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: benchmarks/site/pnpm-lock.yaml
+
+      - name: Build and prerender SolidJS + solid-ui report site
         run: |
           ver="v$(sed -n 's/^version "\(.*\)"/\1/p' dub.sdl)"
-          python3 benchmarks/render_report.py \
+          pnpm --dir benchmarks/site install --frozen-lockfile
+          pnpm --dir benchmarks/site build
+          node benchmarks/site/scripts/build-site.mjs \
             --input artifacts \
-            --output site \
-            --version "$ver" \
-            --versions-href ../ \
+            --history benchmarks/history \
+            --current "$ver" \
+            --out site \
             --commit "${{ github.sha }}" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          # Freeze this run under /$ver/, re-render every history results.json
-          # with compare-toggle and scale-tab UI, and write the root index.html / versions.json.
-          python3 benchmarks/build_versions.py --site site --history benchmarks/history --current "$ver"
 
       - uses: actions/upload-artifact@v7
         with:
