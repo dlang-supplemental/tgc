@@ -166,7 +166,7 @@ jobs:
           if errorlevel 1 exit /b 1
           where ldc2
           ldc2 --version
-          ldc2 -mtriple=aarch64-windows-msvc -O2 -release -I=source -of=tgc-benchmark.exe benchmarks/bench.d source/tgc/package.d source/tgc/gcobj.d source/core/internal/gc/impl/tgc/gc.d
+          ldc2 -mtriple=aarch64-windows-msvc -O2 -release -I=source -of=tgc-benchmark.exe benchmarks/bench.d source/tgc/package.d source/tgc/gcobj.d source/core/internal/gc/impl/tgc/gc.d source/core/internal/gc/impl/tgc/pool.d
           "@
           $scriptPath = Join-Path $env:RUNNER_TEMP 'tgc-bench-win-arm64.cmd'
           [IO.File]::WriteAllText($scriptPath, $script.Trim(), (New-Object System.Text.UTF8Encoding $false))
