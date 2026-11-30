@@ -167,6 +167,7 @@ struct Pool
     size_t metaBytes;
     size_t poolBytes;
     bool dedicated;    /// sized for one large block; unmapped when that block dies
+    size_t headPage;   /// dedicated pools: page of that block's head (0 unless over-aligned)
 
     static Pool* create(size_t npages, bool dedicated) nothrow @nogc
     {
