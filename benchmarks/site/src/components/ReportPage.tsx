@@ -1,32 +1,16 @@
-import { ChevronRight } from "lucide-solid"
-import { For, Show, createMemo, createSignal, onMount } from "solid-js"
+import { ArrowRight, ChevronRight } from "lucide-solid"
+import { For, Show, createMemo, createSignal } from "solid-js"
 
 import { ThemeToggle } from "~/components/ThemeToggle"
 import { Badge } from "~/components/ui/badge"
+import { buttonVariants } from "~/components/ui/button"
 import { Callout } from "~/components/ui/callout"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "~/components/ui/collapsible"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue
-} from "~/components/ui/select"
-import { Switch, SwitchControl, SwitchLabel, SwitchThumb } from "~/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table"
 import { Tabs, TabsList, TabsTrigger } from "~/components/ui/tabs"
-import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip"
-import {
-  caveatsFor,
-  deltaParts,
-  fmtNum,
-  formatTgcVersion,
-  medianOf,
-  ratioText,
-  sectionPeak
-} from "~/lib/format"
-import type { BenchSideResult, Caveat, ReportPageData, VersionSummary } from "~/lib/types"
+import { caveatsFor, fmtNum, medianOf, ratioText, sectionPeak } from "~/lib/format"
+import type { BenchSideResult, ReportPageData } from "~/lib/types"
 import { cn } from "~/lib/utils"
 
 type ScaleMode = "item" | "section"
@@ -181,59 +165,6 @@ function BarRowLine(props: {
 
 export function ReportPage(props: { data: ReportPageData }) {
   const [scale, setScale] = createSignal<ScaleMode>("item")
-  const [compareList, setCompareList] = createSignal<VersionSummary[]>(props.data.compare ?? [])
-  const [compareOn, setCompareOn] = createSignal(false)
-
-  const availableCompare = createMemo(() =>
-    compareList().filter((v) => v.id && v.id !== props.data.version && v.platforms?.length)
-  )
-
-  const [selectedCompareId, setSelectedCompareId] = createSignal<string>(
-    availableCompare()[0]?.id ?? ""
-  )
-
-  onMount(() => {
-    if (!props.data.dataHref) return
-    fetch(props.data.dataHref, { credentials: "same-origin" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((extra: { versions?: VersionSummary[]; compare?: VersionSummary[] } | null) => {
-        if (!extra) return
-        const incoming = extra.versions ?? extra.compare ?? []
-        if (!Array.isArray(incoming) || !incoming.length) return
-        setCompareList((prev) => {
-          const have = new Set(prev.map((v) => v.id))
-          const next = [...prev]
-          for (const v of incoming) {
-            if (!v?.id || v.id === props.data.version || have.has(v.id)) continue
-            if (v.platforms?.length) {
-              next.push(v)
-              have.add(v.id)
-            }
-          }
-          return next
-        })
-        if (!selectedCompareId()) {
-          const first = availableCompare()[0]?.id ?? ""
-          if (first) setSelectedCompareId(first)
-        }
-      })
-      .catch(() => {
-        // Embedded compare data is already present for offline/file:// use.
-      })
-  })
-
-  const compareIds = createMemo(() => availableCompare().map((v) => v.id))
-  const compareDisabled = createMemo(() => compareIds().length === 0)
-
-  const activeCompareBundle = createMemo<VersionSummary | null>(() => {
-    if (!compareOn() || !selectedCompareId()) return null
-    return availableCompare().find((v) => v.id === selectedCompareId()) ?? null
-  })
-
-  const otherPlatformMap = createMemo(() => {
-    const bundle = activeCompareBundle()
-    return new Map((bundle?.platforms ?? []).map((p) => [p.id, p]))
-  })
 
   const headlinePlatforms = createMemo(() => {
     const byId = new Map(props.data.platforms.map((p) => [p.id, p]))
@@ -244,29 +175,17 @@ export function ReportPage(props: { data: ReportPageData }) {
 
   const shortCommit = () => (props.data.commit || "").slice(0, 7)
 
-  const dedupedCaveatsForSection = (benchName: string): Caveat[] => {
-    const list = [...caveatsFor(props.data.caveats, props.data.version, benchName, "tgc")]
-    const cmpVer = activeCompareBundle()?.id
-    if (cmpVer) {
-      list.push(...caveatsFor(props.data.caveats, cmpVer, benchName, "tgc"))
-    }
-    const seen = new Set<string>()
-    return list.filter((c) => {
-      if (seen.has(c.id)) return false
-      seen.add(c.id)
-      return true
-    })
-  }
-
   return (
     <div class="flex min-h-svh flex-col">
       <header class="tgc-header py-8">
         <div class="mx-auto grid max-w-[1100px] grid-cols-[minmax(0,1fr)_auto] items-start gap-4 px-5">
           <div class="min-w-0">
-            <h1 class="m-0 text-[1.9rem] font-bold tracking-tight">tgc benchmark report</h1>
+            <h1 class="m-0 text-[1.9rem] font-bold tracking-tight">
+              tgc benchmark report — {props.data.version}
+            </h1>
             <p class="tgc-header-muted mt-1.5 text-[0.98rem]">
-              Thread-local GC (<code>{props.data.tgcLabel}</code>) versus druntime&apos;s default
-              stop-the-world collector (<code>{props.data.conservativeLabel}</code>).
+              Release snapshot for <code>{props.data.tgcLabel}</code> against druntime&apos;s
+              default collector (<code>{props.data.conservativeLabel}</code>).
             </p>
             <div class="tgc-header-muted mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-[0.9rem]">
               <span>
@@ -317,9 +236,9 @@ export function ReportPage(props: { data: ReportPageData }) {
       <div
         class="tgc-controls sticky top-0 z-30 border-b border-border py-2.5 backdrop-blur-md max-[800px]:static"
         role="region"
-        aria-label="Chart scale and version comparison"
+        aria-label="Chart scale and comparator link"
       >
-        <div class="mx-auto flex max-w-[1100px] flex-wrap items-center gap-x-5 gap-y-3 px-5">
+        <div class="mx-auto flex max-w-[1100px] flex-wrap items-center justify-between gap-3 px-5">
           <Tabs
             value={scale()}
             onChange={(val) => setScale(val === "section" ? "section" : "item")}
@@ -334,67 +253,13 @@ export function ReportPage(props: { data: ReportPageData }) {
             </TabsList>
           </Tabs>
 
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <Show
-              when={!compareDisabled()}
-              fallback={
-                <Tooltip>
-                  <TooltipTrigger as="div" class="inline-flex items-center gap-3">
-                    <Switch
-                      checked={false}
-                      disabled={true}
-                      class="inline-flex items-center gap-2"
-                    >
-                      <SwitchControl id="compare-toggle">
-                        <SwitchThumb />
-                      </SwitchControl>
-                      <SwitchLabel>Compare with</SwitchLabel>
-                    </Switch>
-                    <span class="inline-flex min-h-10 items-center rounded-md border border-input bg-muted px-3 text-sm font-semibold text-muted-foreground opacity-75">
-                      No other versions
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>No other saved versions are available to compare.</TooltipContent>
-                </Tooltip>
-              }
-            >
-              <Switch
-                checked={compareOn()}
-                onChange={(checked) => setCompareOn(checked)}
-                class="inline-flex items-center gap-2"
-              >
-                <SwitchControl id="compare-toggle">
-                  <SwitchThumb />
-                </SwitchControl>
-                <SwitchLabel>Compare with</SwitchLabel>
-              </Switch>
-
-              <Select
-                options={compareIds()}
-                value={selectedCompareId()}
-                onChange={(val) => {
-                  if (val) {
-                    setSelectedCompareId(val)
-                    if (!compareOn()) setCompareOn(true)
-                  }
-                }}
-                placeholder="Choose version"
-                itemComponent={(itemProps) => (
-                  <SelectItem item={itemProps.item}>{itemProps.item.rawValue}</SelectItem>
-                )}
-              >
-                <SelectTrigger id="compare-version" aria-label="Comparison version">
-                  <SelectValue<string>>{(state) => state.selectedOption()}</SelectValue>
-                </SelectTrigger>
-                <SelectContent />
-              </Select>
-            </Show>
-
-            <span class="text-[0.84rem] text-muted-foreground">
-              When on, the other version&apos;s tgc bars are added. Multipliers on every tgc row are
-              versus this report&apos;s conservative baseline.
-            </span>
-          </div>
+          <a
+            href={props.data.compareHref}
+            class={cn(buttonVariants({ variant: "outline", size: "sm" }), "h-10 gap-1.5 px-3.5 text-sm font-semibold no-underline")}
+          >
+            <span>Compare across GCs &amp; versions</span>
+            <ArrowRight class="size-4" aria-hidden="true" />
+          </a>
         </div>
       </div>
 
@@ -443,14 +308,6 @@ export function ReportPage(props: { data: ReportPageData }) {
             <span class="inline-block size-3.5 rounded-[2px] bg-cons-bar" />
             {props.data.conservativeLabel}
           </span>
-          <Show when={activeCompareBundle()}>
-            {(cmp) => (
-              <span class="inline-flex items-center gap-1.5">
-                <span class="inline-block size-3.5 rounded-[2px] bg-cmp-bar" />
-                tgc {cmp().id}
-              </span>
-            )}
-          </Show>
         </div>
 
         <h2 class="mt-6 text-[1.35rem] font-bold tracking-tight">
@@ -477,11 +334,6 @@ export function ReportPage(props: { data: ReportPageData }) {
                 const consVal = () => medianOf(p.conservative, "responsiveness_stall")
                 const stallRatio = () =>
                   ratioText(tgcVal(), consVal(), false, "responsiveness_stall")
-                const cmpOther = () => otherPlatformMap().get(p.id)
-                const cmpVal = () =>
-                  cmpOther() ? medianOf(cmpOther()!.tgc, "responsiveness_stall") : null
-                const cmpRatio = () =>
-                  ratioText(cmpVal(), consVal(), false, "responsiveness_stall")
 
                 return (
                   <Card data-card-platform={p.id}>
@@ -512,26 +364,6 @@ export function ReportPage(props: { data: ReportPageData }) {
                           {fmtNum(consVal(), "ms")}
                         </span>
                       </div>
-
-                      <Show when={activeCompareBundle()}>
-                        {(cmp) => (
-                          <div class="mt-0.5 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2.5 gap-y-0.5 border-t border-dashed border-border pt-2.5">
-                            <WhoLabel
-                              kind="cmp"
-                              name="tgc"
-                              version={formatTgcVersion(cmp().id)}
-                            />
-                            <span class="whitespace-nowrap text-right text-[1.2rem] font-bold tabular-nums text-cmp">
-                              {fmtNum(cmpVal(), "ms")}
-                            </span>
-                            <Show when={cmpRatio() !== "—"}>
-                              <span class="col-span-2 text-[0.85rem] font-semibold text-tgc">
-                                {cmpRatio()}
-                              </span>
-                            </Show>
-                          </div>
-                        )}
-                      </Show>
                     </CardContent>
                   </Card>
                 )
@@ -545,16 +377,9 @@ export function ReportPage(props: { data: ReportPageData }) {
             const currentCaveats = createMemo(() =>
               caveatsFor(props.data.caveats, props.data.version, bench.name, "tgc")
             )
-            const sectionCaveats = createMemo(() => dedupedCaveatsForSection(bench.name))
             const sectionPeakVal = createMemo(() =>
-              sectionPeak(props.data.platforms, bench.name, bench.unit, activeCompareBundle())
+              sectionPeak(props.data.platforms, bench.name, bench.unit, null)
             )
-            const cmpCaveat = createMemo(() => {
-              const cmpVer = activeCompareBundle()?.id
-              return Boolean(
-                cmpVer && caveatsFor(props.data.caveats, cmpVer, bench.name, "tgc").length
-              )
-            })
 
             return (
               <section
@@ -562,7 +387,7 @@ export function ReportPage(props: { data: ReportPageData }) {
                 data-bench={bench.name}
                 class={cn(
                   "mt-8",
-                  sectionCaveats().length > 0 &&
+                  currentCaveats().length > 0 &&
                     "caveat-section -mx-2.5 rounded-xl px-2.5 pb-2 pt-1.5"
                 )}
               >
@@ -620,13 +445,6 @@ export function ReportPage(props: { data: ReportPageData }) {
                       <TableHead rowspan={2} class="whitespace-nowrap text-left">
                         tgc vs conservative
                       </TableHead>
-                      <Show when={activeCompareBundle()}>
-                        {(cmp) => (
-                          <TableHead rowspan={2} class="whitespace-nowrap text-left">
-                            tgc vs {cmp().id}
-                          </TableHead>
-                        )}
-                      </Show>
                     </TableRow>
                     <TableRow class="hover:bg-transparent">
                       <TableHead>median</TableHead>
@@ -646,10 +464,6 @@ export function ReportPage(props: { data: ReportPageData }) {
                         const consStats = () => p.conservative[bench.name]?.summary
                         const tgcMed = () => medianOf(p.tgc, bench.name)
                         const consMed = () => medianOf(p.conservative, bench.name)
-                        const other = () => otherPlatformMap().get(p.id)
-                        const cmpMed = () => (other() ? medianOf(other()!.tgc, bench.name) : null)
-                        const delta = () =>
-                          deltaParts(tgcMed(), cmpMed(), bench.higher_is_better)
 
                         return (
                           <TableRow>
@@ -667,24 +481,6 @@ export function ReportPage(props: { data: ReportPageData }) {
                             <TableCell class="whitespace-nowrap text-left font-semibold text-tgc">
                               {ratioText(tgcMed(), consMed(), bench.higher_is_better, bench.name)}
                             </TableCell>
-                            <Show when={activeCompareBundle()}>
-                              <TableCell class="whitespace-nowrap text-left">
-                                <div>{fmtNum(cmpMed(), bench.unit)}</div>
-                                <Show
-                                  when={delta()}
-                                  fallback={<span class="text-muted-foreground">—</span>}
-                                >
-                                  {(d) => (
-                                    <span class="inline-flex flex-wrap items-baseline gap-x-1.5 text-[0.84rem] font-semibold">
-                                      <span class="text-foreground">{d().times}</span>
-                                      <span class="font-medium text-muted-foreground">
-                                        {d().percent}
-                                      </span>
-                                    </span>
-                                  )}
-                                </Show>
-                              </TableCell>
-                            </Show>
                           </TableRow>
                         )
                       }}
@@ -697,22 +493,19 @@ export function ReportPage(props: { data: ReportPageData }) {
                     {(p) => {
                       const tgcMed = () => medianOf(p.tgc, bench.name)
                       const consMed = () => medianOf(p.conservative, bench.name)
-                      const other = () => otherPlatformMap().get(p.id)
-                      const cmpMed = () => (other() ? medianOf(other()!.tgc, bench.name) : null)
                       const peak = () => {
                         if (scale() === "section") return sectionPeakVal()
-                        const vals = [tgcMed(), consMed()]
-                        if (activeCompareBundle() && cmpMed() != null) vals.push(cmpMed())
-                        const pos = vals.filter((v): v is number => v != null && v > 0)
+                        const pos = [tgcMed(), consMed()].filter(
+                          (v): v is number => v != null && v > 0
+                        )
                         return pos.length ? Math.max(...pos) : 1
                       }
-                      const hasCaveat = () => currentCaveats().length > 0 || cmpCaveat()
 
                       return (
                         <div
                           class={cn(
                             "grid grid-cols-[minmax(9rem,14.5rem)_minmax(0,1fr)] items-start gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 max-[800px]:grid-cols-1",
-                            hasCaveat() && "bar-pair-caveat"
+                            currentCaveats().length > 0 && "bar-pair-caveat"
                           )}
                         >
                           <div class="pt-0.5 text-[0.88rem] font-medium text-foreground">
@@ -734,25 +527,6 @@ export function ReportPage(props: { data: ReportPageData }) {
                                 bench.name
                               )}
                             />
-                            <Show when={activeCompareBundle()}>
-                              {(cmp) => (
-                                <BarRowLine
-                                  name="tgc"
-                                  kind="cmp"
-                                  version={formatTgcVersion(cmp().id)}
-                                  value={cmpMed()}
-                                  unit={bench.unit}
-                                  peak={peak()}
-                                  caveat={cmpCaveat()}
-                                  ratio={ratioText(
-                                    cmpMed(),
-                                    consMed(),
-                                    bench.higher_is_better,
-                                    bench.name
-                                  )}
-                                />
-                              )}
-                            </Show>
                             <BarRowLine
                               name="conservative"
                               kind="cons"

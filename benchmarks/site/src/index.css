@@ -29,13 +29,19 @@
     --warning-foreground: 45 67% 22%;
     --radius: 0.5rem;
 
-    /* Domain-specific palette (colorblind-safe cobalt vs ochre vs violet) */
+    /* Domain-specific palette (colorblind-safe Okabe-Ito-inspired series) */
     --tgc: #0b5cab;
     --tgc-bg: #0d549c;
     --cons: #8a4b00;
     --cons-bg: #7a4200;
     --cmp: #5a4fcf;
     --cmp-bg: #4a3fb8;
+    --s3: #006d5b;
+    --s3-bg: #006655;
+    --s4: #9c2b5d;
+    --s4-bg: #8c2352;
+    --s5: #4f5d75;
+    --s5-bg: #435066;
     --link: #1e4b7a;
     --link-hover: #123152;
     --bar-track: #ebe4d9;
@@ -83,6 +89,12 @@
     --cons-bg: #9a5500;
     --cmp: #b2a6f2;
     --cmp-bg: #584cc4;
+    --s3: #6fd4be;
+    --s3-bg: #0f7d69;
+    --s4: #eb8bb4;
+    --s4-bg: #a33365;
+    --s5: #b2bfd4;
+    --s5-bg: #5a6a85;
     --link: #8bb8ea;
     --link-hover: #bed9f7;
     --bar-track: #32363f;
@@ -159,6 +171,15 @@
 .text-cmp {
   color: var(--cmp);
 }
+.text-s3 {
+  color: var(--s3);
+}
+.text-s4 {
+  color: var(--s4);
+}
+.text-s5 {
+  color: var(--s5);
+}
 .bg-tgc-bar {
   background-color: var(--tgc-bg);
 }
@@ -167,6 +188,15 @@
 }
 .bg-cmp-bar {
   background-color: var(--cmp-bg);
+}
+.bg-s3-bar {
+  background-color: var(--s3-bg);
+}
+.bg-s4-bar {
+  background-color: var(--s4-bg);
+}
+.bg-s5-bar {
+  background-color: var(--s5-bg);
 }
 .bg-bar-track {
   background-color: var(--bar-track);

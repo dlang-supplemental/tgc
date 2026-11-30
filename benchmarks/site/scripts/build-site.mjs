@@ -4,9 +4,10 @@
  *
  * Output layout:
  *   /                   versions index (index.html)
- *   /<version>/         full benchmark report for each version (index.html + results.json)
+ *   /compare/           dedicated multi-GC / multi-version / multi-compiler comparator
+ *   /<version>/         version-specific benchmark snapshot (index.html + results.json)
  *   /assets/            shared CSS + JS bundle used by every page
- *   /versions.json      metadata + per-version summaries for the compare toggle
+ *   /versions.json      metadata + per-version summaries
  *   /sitemap.xml        crawlable sitemap
  *   /robots.txt         robots policy pointing to sitemap
  */
@@ -44,6 +45,7 @@ const NOTES =
 const OS_ORDER = { windows: 0, macos: 1, linux: 2, freebsd: 3 }
 const ARCH_ORDER = { x64: 0, x86: 1, arm64: 2, arm: 3 }
 const COMP_ORDER = { ldc: 0, dmd: 1 }
+const GC_ORDER = { tgc: 0, conservative: 1, precise: 2 }
 
 function parseArgs(argv) {
   const args = {
@@ -179,6 +181,12 @@ function normalizeCompilerVersion(raw, compiler) {
   return text.replace(/\r/g, "\n").split(/\s+/).filter(Boolean).join(" ").replace(/:$/, "")
 }
 
+function gcVersionFor(gcName, row, runVersion) {
+  if (gcName === "tgc") return formatTgcVersion(row?.gc_version || runVersion) || "unknown"
+  if (row?.gc_version) return String(row.gc_version)
+  return normalizeCompilerVersion(row?.compiler_version, row?.compiler) || "unknown version"
+}
+
 function conservativeVersionFor(row) {
   if (!row) return ""
   return normalizeCompilerVersion(row.compiler_version, row.compiler)
@@ -189,6 +197,11 @@ function conservativeLabel(row) {
   return ver ? `conservative (${ver})` : "conservative (unknown version)"
 }
 
+function sortCompilerVersions(list) {
+  const rank = (v) => (v.startsWith("DMD") ? 0 : v.startsWith("LDC") ? 1 : v.startsWith("GDC") ? 2 : 3)
+  return [...list].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+}
+
 function uniqueConservativeVersions(pairs) {
   const seen = []
   for (const g of pairs) {
@@ -196,12 +209,27 @@ function uniqueConservativeVersions(pairs) {
     const ver = conservativeVersionFor(row) || "unknown version"
     if (!seen.includes(ver)) seen.push(ver)
   }
-  const rank = (v) => (v.startsWith("DMD") ? 0 : v.startsWith("LDC") ? 1 : v.startsWith("GDC") ? 2 : 3)
-  return seen.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+  return sortCompilerVersions(seen)
 }
 
 function conservativeLegend(versions) {
   return versions.length ? `conservative (${versions.join(", ")})` : "conservative (unknown version)"
+}
+
+function buildGcGroups(pairs, runVersion) {
+  const byGc = new Map()
+  for (const g of pairs) {
+    for (const [gcName, row] of Object.entries(g.byGc)) {
+      if (!byGc.has(gcName)) byGc.set(gcName, new Set())
+      byGc.get(gcName).add(gcVersionFor(gcName, row, runVersion))
+    }
+  }
+  return Array.from(byGc.entries())
+    .sort(([a], [b]) => (GC_ORDER[a] ?? 9) - (GC_ORDER[b] ?? 9) || a.localeCompare(b))
+    .map(([name, vers]) => ({
+      name,
+      versions: sortCompilerVersions(Array.from(vers))
+    }))
 }
 
 function platformKey(row) {
@@ -216,6 +244,28 @@ function platformKey(row) {
 function platformLabel(row) {
   const base = `${row.os ?? "?"} ${row.arch ?? "?"} ${row.compiler ?? "?"}`
   return row.emulated ? `${base} (container/emulated)` : base
+}
+
+function sortPlatforms(list) {
+  return [...list].sort((a, b) => {
+    const ao = a.os ?? ""
+    const aa = a.arch ?? ""
+    const ac = a.compiler ?? ""
+    const ae = a.emulated ? "1" : "0"
+    const bo = b.os ?? ""
+    const ba = b.arch ?? ""
+    const bc = b.compiler ?? ""
+    const be = b.emulated ? "1" : "0"
+    return (
+      (OS_ORDER[ao] ?? 9) - (OS_ORDER[bo] ?? 9) ||
+      (ARCH_ORDER[aa] ?? 9) - (ARCH_ORDER[ba] ?? 9) ||
+      (COMP_ORDER[ac] ?? 9) - (COMP_ORDER[bc] ?? 9) ||
+      ae.localeCompare(be) ||
+      ao.localeCompare(bo) ||
+      aa.localeCompare(ba) ||
+      ac.localeCompare(bc)
+    )
+  })
 }
 
 function groupPairs(results) {
@@ -235,32 +285,23 @@ function groupPairs(results) {
         emulated: Boolean(row.emulated),
         tgc: null,
         conservative: null,
+        byGc: {},
         meta: row
       }
       groups.set(id, slot)
     }
-    if (row.gc === "tgc") slot.tgc = row
-    else if (row.gc === "conservative") slot.conservative = row
+    const gcName = String(row.gc || "unknown")
+    slot.byGc[gcName] = row
+    if (gcName === "tgc") slot.tgc = row
+    else if (gcName === "conservative") slot.conservative = row
   }
-  return Array.from(groups.values()).sort((a, b) => {
-    const [ao, aa, ac, ae] = a.key
-    const [bo, ba, bc, be] = b.key
-    return (
-      (OS_ORDER[ao] ?? 9) - (OS_ORDER[bo] ?? 9) ||
-      (ARCH_ORDER[aa] ?? 9) - (ARCH_ORDER[ba] ?? 9) ||
-      (COMP_ORDER[ac] ?? 9) - (COMP_ORDER[bc] ?? 9) ||
-      ae.localeCompare(be) ||
-      ao.localeCompare(bo) ||
-      aa.localeCompare(ba) ||
-      ac.localeCompare(bc)
-    )
-  })
+  return sortPlatforms(Array.from(groups.values()))
 }
 
 function benchList(pairs) {
   const meta = new Map()
   for (const g of pairs) {
-    for (const row of [g.tgc, g.conservative]) {
+    for (const row of Object.values(g.byGc)) {
       if (!row) continue
       for (const b of row.benchmarks ?? []) {
         if (b?.name && !meta.has(b.name)) meta.set(b.name, b)
@@ -347,7 +388,16 @@ function buildReportPlatforms(pairs, version, includePasses, fallbackCommit) {
   const tgcVer = formatTgcVersion(version)
   return pairs.map((g) => {
     const consRow = g.conservative ?? g.tgc ?? {}
-    const anyRow = g.tgc ?? g.conservative ?? {}
+    const anyRow = g.tgc ?? g.conservative ?? Object.values(g.byGc)[0] ?? {}
+    const gcs = {}
+    for (const [gcName, row] of Object.entries(g.byGc)) {
+      const ver = gcVersionFor(gcName, row, version)
+      gcs[gcName] = {
+        version: ver,
+        label: gcName === "tgc" ? tgcLabel(ver) : `${gcName} (${ver})`,
+        benches: sideSummary(row, includePasses)
+      }
+    }
     return {
       id: g.id,
       label: g.label,
@@ -367,7 +417,8 @@ function buildReportPlatforms(pairs, version, includePasses, fallbackCommit) {
       generated_at: String(anyRow.generated_at ?? ""),
       job: String(anyRow.job ?? ""),
       tgc: sideSummary(g.tgc, includePasses),
-      conservative: sideSummary(g.conservative, includePasses)
+      conservative: sideSummary(g.conservative, includePasses),
+      gcs
     }
   })
 }
@@ -390,17 +441,127 @@ function summarizeBundle(bundle, catalog) {
     tgc_label: tgcLabel(version),
     conservative_versions: consVers,
     conservative_label: conservativeLegend(consVers),
+    gcs: buildGcGroups(pairs, version),
     benches: benchList(pairs),
     platforms: buildReportPlatforms(pairs, version, false, bundle.commit || "").map((p) => ({
       id: p.id,
       label: p.label,
+      os: p.os,
+      arch: p.arch,
+      compiler: p.compiler,
+      emulated: p.emulated,
       tgc_version: p.tgc_version,
       tgc_label: p.tgc_label,
       conservative_version: p.conservative_version,
       conservative_label: p.conservative_label,
       tgc: p.tgc,
-      conservative: p.conservative
+      conservative: p.conservative,
+      gcs: p.gcs
     }))
+  }
+}
+
+function buildComparePageData(versionIds, bundlesByVersion, current, caveats) {
+  const platformMap = new Map()
+  const benchMetaMap = new Map()
+  const series = []
+
+  for (const runVer of versionIds) {
+    const bundle = bundlesByVersion.get(runVer)
+    const pairs = groupPairs(bundle.results || [])
+
+    for (const b of benchList(pairs)) {
+      if (!benchMetaMap.has(b.name)) benchMetaMap.set(b.name, b)
+    }
+
+    const byGcName = new Map()
+    for (const g of pairs) {
+      if (!platformMap.has(g.id)) {
+        platformMap.set(g.id, {
+          id: g.id,
+          label: g.label,
+          os: g.os,
+          arch: g.arch,
+          compiler: g.compiler,
+          emulated: g.emulated
+        })
+      }
+      for (const [gcName, row] of Object.entries(g.byGc)) {
+        if (!byGcName.has(gcName)) byGcName.set(gcName, { versions: new Set(), byPlatform: {} })
+        const gcVer = gcVersionFor(gcName, row, runVer)
+        byGcName.get(gcName).versions.add(gcVer)
+        byGcName.get(gcName).byPlatform[g.id] = {
+          gcVersion: gcVer,
+          benches: sideSummary(row, false)
+        }
+      }
+    }
+
+    const gcNames = Array.from(byGcName.keys()).sort(
+      (a, b) => (GC_ORDER[a] ?? 9) - (GC_ORDER[b] ?? 9) || a.localeCompare(b)
+    )
+    for (const gcName of gcNames) {
+      const entry = byGcName.get(gcName)
+      const gcVersions = sortCompilerVersions(Array.from(entry.versions))
+      const isTgc = gcName === "tgc"
+      const versionLabel = isTgc ? formatTgcVersion(runVer) : `${runVer} run`
+      series.push({
+        id: `${gcName}@${runVer}`,
+        gc: gcName,
+        runVersion: runVer,
+        gcLabel: gcName,
+        versionLabel,
+        label: isTgc ? `tgc ${formatTgcVersion(runVer)}` : `${gcName} (${runVer} run)`,
+        gcVersions,
+        byPlatform: entry.byPlatform
+      })
+    }
+  }
+
+  // Order series cleanly: group by GC order, then newest runVersion first
+  series.sort(
+    (a, b) =>
+      (GC_ORDER[a.gc] ?? 9) - (GC_ORDER[b.gc] ?? 9) ||
+      a.gc.localeCompare(b.gc) ||
+      compareVersionsDesc(a.runVersion, b.runVersion)
+  )
+
+  const orderedBenches = [
+    ...BENCH_ORDER.filter((n) => benchMetaMap.has(n)).map((n) => benchMetaMap.get(n)),
+    ...Array.from(benchMetaMap.keys())
+      .filter((n) => !BENCH_ORDER.includes(n))
+      .map((n) => benchMetaMap.get(n))
+  ]
+
+  // Sensible default selection: latest tgc, previous tgc (if any), and latest conservative (or other GC)
+  const defaultSelected = []
+  const tgcSeries = series.filter((s) => s.gc === "tgc")
+  const consSeries = series.filter((s) => s.gc === "conservative")
+  const otherSeries = series.filter((s) => s.gc !== "tgc" && s.gc !== "conservative")
+
+  if (tgcSeries[0]) defaultSelected.push(tgcSeries[0].id)
+  if (tgcSeries[1]) defaultSelected.push(tgcSeries[1].id)
+  if (consSeries[0]) defaultSelected.push(consSeries[0].id)
+  for (const s of otherSeries) {
+    if (s.runVersion === current && !defaultSelected.includes(s.id)) defaultSelected.push(s.id)
+  }
+  if (!defaultSelected.length && series[0]) defaultSelected.push(series[0].id)
+
+  const defaultBaseline =
+    consSeries[0]?.id ?? defaultSelected[defaultSelected.length - 1] ?? series[0]?.id ?? ""
+
+  return {
+    kind: "compare",
+    versionsHref: "../",
+    repoUrl: DEFAULT_REPO,
+    current,
+    notes: NOTES,
+    benches: orderedBenches,
+    platforms: sortPlatforms(Array.from(platformMap.values())),
+    series,
+    defaultSelected,
+    defaultBaseline,
+    caveats
   }
 }
 
@@ -572,7 +733,7 @@ async function main() {
     return doc
   }
 
-  // Render each /<version>/index.html
+  // Render each /<version>/index.html (version-specific release snapshot)
   for (const id of versionIds) {
     const bundle = bundlesByVersion.get(id)
     const pairs = groupPairs(bundle.results || [])
@@ -582,6 +743,7 @@ async function main() {
       kind: "report",
       version: id,
       versionsHref: "../",
+      compareHref: `../compare/?series=${encodeURIComponent(`tgc@${id},conservative@${id}`)}&baseline=${encodeURIComponent(`conservative@${id}`)}`,
       dataHref: "../versions.json",
       repoUrl: DEFAULT_REPO,
       generatedAt: String(bundle.generated_at || ""),
@@ -597,19 +759,18 @@ async function main() {
       benches: benchList(pairs),
       platforms: buildReportPlatforms(pairs, id, true, bundle.commit || ""),
       headlineIds: headlinePlatformIds(pairs),
-      compare: summaries.filter((s) => s.id !== id && s.platforms?.length),
       caveats
     }
     const pageHtml = composeHtml({
       title: `tgc benchmark report — ${id}`,
-      description: `Multi-platform tgc ${id} versus druntime conservative GC benchmark report across Windows, macOS, Linux, and FreeBSD.`,
+      description: `Version-specific tgc ${id} benchmark snapshot across Windows, macOS, Linux, and FreeBSD.`,
       assetPrefix: "../",
       pageData: reportData,
       jsonLd: {
         "@context": "https://schema.org",
         "@type": "Dataset",
         name: `tgc ${id} benchmark report`,
-        description: versionMeta.summary || `Benchmark comparison of tgc ${id} against druntime conservative GC.`,
+        description: versionMeta.summary || `Benchmark snapshot for tgc ${id}.`,
         url: `${args.siteUrl}/${id}/`,
         distribution: {
           "@type": "DataDownload",
@@ -621,16 +782,35 @@ async function main() {
     writeUtf8(path.join(args.out, id, "index.html"), pageHtml)
   }
 
+  // Render dedicated /compare/index.html (multi-GC, multi-version, multi-compiler comparator)
+  const compareData = buildComparePageData(versionIds, bundlesByVersion, args.current, caveats)
+  const compareHtml = composeHtml({
+    title: "Compare GCs & versions — tgc benchmarks",
+    description:
+      "Compare multiple D garbage collectors, versions, compilers, and operating systems side by side.",
+    assetPrefix: "../",
+    pageData: compareData,
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      name: "Compare GCs & versions — tgc benchmarks",
+      url: `${args.siteUrl}/compare/`
+    }
+  })
+  writeUtf8(path.join(args.out, "compare", "index.html"), compareHtml)
+
   // Render site root /index.html (versions index)
   const indexData = {
     kind: "index",
     current: args.current,
     repoUrl: DEFAULT_REPO,
+    compareHref: "compare/",
     versions: summaries
   }
   const indexHtml = composeHtml({
     title: "tgc benchmark reports by version",
-    description: "Versioned multi-platform benchmark reports comparing the tgc thread-local garbage collector against druntime's conservative GC.",
+    description:
+      "Versioned multi-platform benchmark reports comparing the tgc thread-local garbage collector against druntime's conservative GC and other collectors.",
     assetPrefix: "./",
     pageData: indexData,
     jsonLd: {
@@ -638,11 +818,18 @@ async function main() {
       "@type": "CollectionPage",
       name: "tgc benchmark reports by version",
       url: `${args.siteUrl}/`,
-      hasPart: versionIds.map((id) => ({
-        "@type": "Dataset",
-        name: `tgc ${id} benchmark report`,
-        url: `${args.siteUrl}/${id}/`
-      }))
+      hasPart: [
+        {
+          "@type": "WebPage",
+          name: "Compare GCs & versions",
+          url: `${args.siteUrl}/compare/`
+        },
+        ...versionIds.map((id) => ({
+          "@type": "Dataset",
+          name: `tgc ${id} benchmark report`,
+          url: `${args.siteUrl}/${id}/`
+        }))
+      ]
     }
   })
   writeUtf8(path.join(args.out, "index.html"), indexHtml)
@@ -652,7 +839,11 @@ async function main() {
   if (fs.existsSync(staleVersionsHtml)) fs.unlinkSync(staleVersionsHtml)
 
   // Write crawlability files: sitemap.xml + robots.txt
-  const urls = [`${args.siteUrl}/`, ...versionIds.map((id) => `${args.siteUrl}/${id}/`)]
+  const urls = [
+    `${args.siteUrl}/`,
+    `${args.siteUrl}/compare/`,
+    ...versionIds.map((id) => `${args.siteUrl}/${id}/`)
+  ]
   const sitemapXml =
     '<?xml version="1.0" encoding="UTF-8"?>\n' +
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
@@ -664,7 +855,9 @@ async function main() {
     `User-agent: *\nAllow: /\nSitemap: ${args.siteUrl}/sitemap.xml\n`
   )
 
-  console.log(`Built SolidJS + solid-ui benchmark site at ${args.out} (${versionIds.length} versions: ${versionIds.join(", ")})`)
+  console.log(
+    `Built SolidJS + solid-ui benchmark site at ${args.out} (${versionIds.length} versions: ${versionIds.join(", ")}, plus /compare/)`
+  )
 }
 
 main().catch((err) => {

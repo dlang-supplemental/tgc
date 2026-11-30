@@ -1,9 +1,12 @@
+import { ArrowRight } from "lucide-solid"
 import { For, Show } from "solid-js"
 
 import { ThemeToggle } from "~/components/ThemeToggle"
 import { Badge } from "~/components/ui/badge"
+import { buttonVariants } from "~/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table"
 import type { IndexPageData } from "~/lib/types"
+import { cn } from "~/lib/utils"
 
 export function VersionsIndexPage(props: { data: IndexPageData }) {
   return (
@@ -15,7 +18,8 @@ export function VersionsIndexPage(props: { data: IndexPageData }) {
               tgc benchmark reports by version
             </h1>
             <p class="tgc-header-muted mt-1.5 text-[0.98rem]">
-              Each version keeps its own report, so a new run never overwrites an earlier one.
+              Each release keeps its own snapshot. Use the comparator to evaluate GCs, versions, and
+              compilers side by side.
             </p>
           </div>
           <ThemeToggle />
@@ -23,31 +27,32 @@ export function VersionsIndexPage(props: { data: IndexPageData }) {
       </header>
 
       <main class="mx-auto w-full max-w-[1100px] flex-1 px-5 py-6">
-        <p class="mb-4 text-[0.96rem] leading-relaxed text-foreground">
-          Open the{" "}
-          <a href={`${props.data.current}/`} class="tgc-link font-semibold">
-            latest report ({props.data.current})
-          </a>{" "}
-          or pick any saved version below. Every report page can compare itself with another saved
-          version and switch between per-item and section-normalized bar scales.
-        </p>
+        <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <p class="m-0 max-w-2xl text-[0.96rem] leading-relaxed text-foreground">
+            Open a version snapshot below (latest:{" "}
+            <a href={`${props.data.current}/`} class="tgc-link font-semibold">
+              {props.data.current}
+            </a>
+            ) or compare combinations across GCs, versions, and compilers in one place.
+          </p>
+          <a
+            href={props.data.compareHref}
+            class={cn(buttonVariants({ variant: "default", size: "default" }), "no-underline")}
+          >
+            <span>Compare GCs &amp; versions</span>
+            <ArrowRight class="size-4" aria-hidden="true" />
+          </a>
+        </div>
 
-        <Table class="versions-index [&_td]:px-2 [&_th]:px-2">
+        <Table class="versions-index">
           <TableHeader>
             <TableRow class="hover:bg-transparent">
               <TableHead class="whitespace-nowrap text-left">Version</TableHead>
-              <TableHead class="whitespace-nowrap text-left">tgc</TableHead>
-              <TableHead class="text-left leading-tight">
-                conservative
-                <span class="block text-[0.76rem] font-normal text-muted-foreground">
-                  (druntime)
-                </span>
-              </TableHead>
+              <TableHead class="whitespace-nowrap text-left">GCs</TableHead>
               <TableHead class="whitespace-nowrap text-left">Release</TableHead>
               <TableHead class="whitespace-nowrap text-left">Changelog</TableHead>
-              <TableHead class="whitespace-nowrap text-left">Commit</TableHead>
-              <TableHead class="whitespace-nowrap text-left">Generated (UTC)</TableHead>
               <TableHead class="text-left">What changed</TableHead>
+              <TableHead class="whitespace-nowrap text-left">Generated (UTC)</TableHead>
               <TableHead class="whitespace-nowrap text-left">Raw data</TableHead>
             </TableRow>
           </TableHeader>
@@ -55,39 +60,67 @@ export function VersionsIndexPage(props: { data: IndexPageData }) {
             <For each={props.data.versions}>
               {(entry) => {
                 const isLatest = () => entry.id === props.data.current
-                const shortCommit = () => (entry.commit || "").slice(0, 7)
+                const gcGroups = () =>
+                  entry.gcs?.length
+                    ? entry.gcs
+                    : [
+                        { name: "tgc", versions: [entry.tgc_version || entry.id] },
+                        {
+                          name: "conservative",
+                          versions: entry.conservative_versions?.length
+                            ? entry.conservative_versions
+                            : ["unknown version"]
+                        }
+                      ]
+
                 return (
                   <TableRow>
                     <TableCell class="whitespace-nowrap text-left align-top">
-                      <a href={`${entry.id}/`} class="tgc-link font-semibold">
-                        {entry.id}
-                      </a>
-                      <Show when={isLatest()}>
-                        {" "}
-                        <Badge variant="secondary" class="ml-1 font-medium">
-                          latest
-                        </Badge>
-                      </Show>
+                      <div class="flex flex-col items-start gap-1">
+                        <a href={`${entry.id}/`} class="tgc-link font-semibold">
+                          {entry.id}
+                        </a>
+                        <Show when={isLatest()}>
+                          <Badge variant="secondary" class="px-1.5 py-0 text-[0.7rem] font-medium">
+                            latest
+                          </Badge>
+                        </Show>
+                      </div>
                     </TableCell>
-                    <TableCell class="whitespace-nowrap text-left align-top">
-                      <code class="text-[0.84rem]">{entry.tgc_label || entry.tgc_version || entry.id}</code>
-                    </TableCell>
-                    <TableCell class="whitespace-nowrap text-left align-top">
-                      <Show
-                        when={entry.conservative_versions?.length}
-                        fallback={
-                          <code class="text-[0.84rem]">
-                            {entry.conservative_label || "conservative (unknown version)"}
-                          </code>
-                        }
-                      >
-                        <div class="flex flex-col gap-0.5">
-                          <For each={entry.conservative_versions}>
-                            {(ver) => <code class="text-[0.84rem]">{ver}</code>}
+
+                    <TableCell class="text-left align-top">
+                      <table class="w-full border-collapse text-[0.82rem]">
+                        <tbody>
+                          <For each={gcGroups()}>
+                            {(group, idx) => (
+                              <tr class={idx() > 0 ? "border-t border-border/60" : undefined}>
+                                <th
+                                  scope="row"
+                                  class={cn(
+                                    "whitespace-nowrap py-1 pr-3 text-left align-top font-semibold",
+                                    group.name === "tgc"
+                                      ? "text-tgc"
+                                      : group.name === "conservative"
+                                        ? "text-cons"
+                                        : "text-cmp"
+                                  )}
+                                >
+                                  {group.name}
+                                </th>
+                                <td class="whitespace-nowrap py-1 text-left align-top">
+                                  <div class="flex flex-col gap-0.5">
+                                    <For each={group.versions}>
+                                      {(ver) => <code class="text-[0.8rem]">{ver}</code>}
+                                    </For>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
                           </For>
-                        </div>
-                      </Show>
+                        </tbody>
+                      </table>
                     </TableCell>
+
                     <TableCell class="whitespace-nowrap text-left align-top">
                       <Show
                         when={entry.release_url}
@@ -98,6 +131,7 @@ export function VersionsIndexPage(props: { data: IndexPageData }) {
                         </a>
                       </Show>
                     </TableCell>
+
                     <TableCell class="whitespace-nowrap text-left align-top">
                       <Show when={entry.changelog_url} fallback="—">
                         <a href={entry.changelog_url} class="tgc-link">
@@ -105,15 +139,15 @@ export function VersionsIndexPage(props: { data: IndexPageData }) {
                         </a>
                       </Show>
                     </TableCell>
-                    <TableCell class="whitespace-nowrap text-left align-top">
-                      <code class="text-[0.84rem]">{shortCommit() || "—"}</code>
-                    </TableCell>
-                    <TableCell class="whitespace-nowrap text-left align-top">
-                      {entry.generated_at || "—"}
-                    </TableCell>
-                    <TableCell class="min-w-[12rem] text-left align-top text-[0.86rem] leading-snug">
+
+                    <TableCell class="min-w-[14rem] text-left align-top text-[0.88rem] leading-snug">
                       {entry.summary || "—"}
                     </TableCell>
+
+                    <TableCell class="whitespace-nowrap text-left align-top text-[0.82rem] text-muted-foreground">
+                      {entry.generated_at || "—"}
+                    </TableCell>
+
                     <TableCell class="whitespace-nowrap text-left align-top">
                       <a href={`${entry.id}/results.json`} class="tgc-link">
                         results.json

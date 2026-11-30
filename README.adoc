@@ -145,7 +145,7 @@ dub build --config=microbench --build=release
 ./tgc-microbench --DRT-gcopt=gc:conservative --gc-name=conservative
 ----
 
-Each version keeps its own CI report at `https://dlang-supplemental.github.io/tgc/v<version>/`, and the site root lists every version. Frozen reports for earlier versions live in `benchmarks/history/`.
+Each version keeps its own CI snapshot at `https://dlang-supplemental.github.io/tgc/v<version>/`, the site root lists every version and its compared GCs, and `/compare/` compares GCs, versions, compilers, and operating systems side by side. Frozen reports for earlier versions live in `benchmarks/history/`.
 
 == Requirements
 
