@@ -3,9 +3,8 @@
 
 Layout of the published site:
 
-  /                 latest report (index.html + results.json), unchanged URLs
-  /<version>/       frozen report for each tgc version (e.g. /v0.1.2/)
-  /versions.html    list of every version's report
+  /                 versions index (index.html) listing every version's report
+  /<version>/       frozen report for each tgc version (e.g. /v0.2.0/, /v0.1.2/)
   /versions.json    metadata + per-version summaries for the compare toggle
 
 Reports for earlier versions are committed under benchmarks/history/<version>/
@@ -145,8 +144,9 @@ def render_versions_html(versions: list[dict], current: str) -> str:
 </script>
 <style>
 {css}
-td:nth-child(8) {{ font-size: 0.92rem; }}
-td:nth-child(2), td:nth-child(3) {{ white-space: nowrap; }}
+table.versions-index th {{ white-space: nowrap; }}
+table.versions-index td:not(:nth-child(8)) {{ white-space: nowrap; }}
+table.versions-index td:nth-child(8) {{ font-size: 0.92rem; min-width: 15rem; }}
 </style>
 </head>
 <body>
@@ -160,8 +160,8 @@ td:nth-child(2), td:nth-child(3) {{ white-space: nowrap; }}
   </div>
 </header>
 <main class="wrap">
-<p>The <a href="./">latest report</a> is also served at the site root.
-Every page can compare itself with another saved version and switch between per-item and section-normalized bar scales.</p>
+<p>Open the <a href="{html.escape(current)}/">latest report ({html.escape(current)})</a> or pick any saved version below.
+Every report page can compare itself with another saved version and switch between per-item and section-normalized bar scales.</p>
 <div class="table-wrap"><table class="versions-index">
 <thead><tr>
   <th>Version</th><th>tgc</th><th>conservative</th><th>Release tag</th><th>Changelog</th><th>Commit</th>
@@ -231,7 +231,7 @@ def main() -> int:
             continue
         if not bundle.get("version"):
             bundle["version"] = name
-        versions_href = "../versions.html"
+        versions_href = "../"
         data_href = "../versions.json"
         rr.render_from_bundle(
             bundle,
@@ -260,28 +260,16 @@ def main() -> int:
                     html_only=True,
                 )
 
-    # Site root is the current version, with in-place links.
-    current_bundle = rr.load_bundle(site / "results.json")
-    if not current_bundle.get("version"):
-        current_bundle["version"] = current
-    rr.render_from_bundle(
-        current_bundle,
-        site,
-        version=current,
-        versions_href="versions.html",
-        data_href="versions.json",
-        catalog=catalog,
-        compare=summaries,
-        caveats=caveats,
-        html_only=True,
-    )
-
-    (site / "versions.html").write_text(
+    # Site root is the versions index.
+    (site / "index.html").write_text(
         render_versions_html(summaries, current),
         encoding="utf-8",
         newline="\n",
     )
-    print(f"wrote {site / 'versions.html'} ({len(summaries)} versions)")
+    stale_versions = site / "versions.html"
+    if stale_versions.exists():
+        stale_versions.unlink()
+    print(f"wrote {site / 'index.html'} ({len(summaries)} versions)")
     print(f"wrote {site / 'versions.json'}")
     return 0
 

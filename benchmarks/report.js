@@ -295,7 +295,7 @@
       if (cmpRatio === "—") cmpRatio = "";
       slot.innerHTML = "<div class='card-line'>" +
         whoSpan("cmp", "tgc", cmpVer) +
-        "<span class='big'>" + esc(fmtNum(old, "ms")) + "</span>" +
+        "<span class='big cmp'>" + esc(fmtNum(old, "ms")) + "</span>" +
         "<span class='ratio'>" + esc(cmpRatio) + "</span>" +
         "</div>";
     });

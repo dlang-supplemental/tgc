@@ -900,7 +900,7 @@ def render_html(
             cons_row = g.get("conservative") or g.get("tgc") or {}
             for label, row in ((tgc_lab, g["tgc"]), (conservative_label(cons_row), g["conservative"])):
                 blocks.append(
-                    f"<div class='pass-block'><h4>{esc(label)}</h4>{pass_table(find_bench(row, name) if row else None)}</div>"
+                    f"<div class='pass-block'><h4>{esc(label)}</h4><div class='table-wrap'>{pass_table(find_bench(row, name) if row else None)}</div></div>"
                 )
             details.append(
                 "<details>"
@@ -922,7 +922,7 @@ def render_html(
             "<th rowspan='2'>Platform</th>"
             f"<th colspan='4'>{esc(tgc_lab)}</th>"
             "<th colspan='4'>conservative</th>"
-            "<th rowspan='2'>tgc vs conservative</th>"
+            "<th rowspan='2' class='ratio'>tgc vs conservative</th>"
             "<th rowspan='2' class='compare-col'>tgc vs <span class='compare-ver-label'>other version</span></th>"
             "</tr><tr>"
             "<th>median</th><th>min</th><th>max</th><th>p95</th>"
