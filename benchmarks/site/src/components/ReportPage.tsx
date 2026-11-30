@@ -49,11 +49,20 @@ const PASS_UNIT_FOR: Record<string, string> = {
 function WhoLabel(props: { kind: "tgc" | "cons" | "cmp"; name: string; version?: string; class?: string }) {
   const colorCls = () =>
     props.kind === "tgc" ? "text-tgc" : props.kind === "cons" ? "text-cons" : "text-cmp"
+  const inlineVersion = () => props.kind === "tgc" || props.kind === "cmp"
   return (
     <span class={cn("block min-w-0 text-[0.76rem] font-semibold leading-tight", colorCls(), props.class)}>
       <span>{props.name}</span>
       <Show when={props.version}>
-        <span class="block break-words text-[0.68rem] font-medium opacity-90">{props.version}</span>
+        <span
+          class={
+            inlineVersion()
+              ? "ml-1 inline whitespace-nowrap text-[0.72rem] font-medium opacity-90"
+              : "block break-words text-[0.68rem] font-medium opacity-90"
+          }
+        >
+          {props.version}
+        </span>
       </Show>
     </span>
   )
