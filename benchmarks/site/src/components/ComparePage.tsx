@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js"
 
-import { ThemeToggle } from "~/components/ThemeToggle"
+import { SiteHeader } from "~/components/SiteHeader"
 import { Badge } from "~/components/ui/badge"
 import { Button } from "~/components/ui/button"
 import { Callout } from "~/components/ui/callout"
@@ -232,29 +232,25 @@ export function ComparePage(props: { data: ComparePageData }) {
 
   return (
     <div class="flex min-h-svh flex-col">
-      <header class="tgc-header py-8">
-        <div class="mx-auto grid max-w-[1100px] grid-cols-[minmax(0,1fr)_auto] items-start gap-4 px-5">
-          <div class="min-w-0">
-            <h1 class="m-0 text-[1.9rem] font-bold tracking-tight">Compare GCs &amp; versions</h1>
-            <p class="tgc-header-muted mt-1.5 text-[0.98rem]">
-              Compare any combination of GC implementations, versions, compilers, and operating
-              systems on one page.
-            </p>
-            <div class="tgc-header-muted mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-[0.9rem]">
-              <span>
-                <a href={props.data.versionsHref}>All versions</a>
-              </span>
-              <span>
-                <a href={`../${props.data.current}/`}>Latest snapshot ({props.data.current})</a>
-              </span>
-              <span>
-                <a href="../versions.json">versions.json</a>
-              </span>
-            </div>
-          </div>
-          <ThemeToggle />
-        </div>
-      </header>
+      <SiteHeader
+        crumbs={[
+          { label: "tgc", href: props.data.repoUrl },
+          { label: "Benchmarks", href: props.data.versionsHref },
+          { label: "Compare" }
+        ]}
+        title="Compare GCs & versions"
+        subtitle="Compare any combination of GC implementations, versions, compilers, and operating systems on one page."
+        meta={
+          <>
+            <span>
+              <a href={`../${props.data.current}/`}>Latest snapshot ({props.data.current})</a>
+            </span>
+            <span>
+              <a href="../versions.json">versions.json</a>
+            </span>
+          </>
+        }
+      />
 
       <div
         class="tgc-controls sticky top-0 z-30 border-b border-border py-3 backdrop-blur-md max-[800px]:static"

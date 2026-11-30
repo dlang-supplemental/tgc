@@ -1,7 +1,7 @@
 import { ArrowRight, ChevronRight } from "lucide-solid"
 import { For, Show, createMemo, createSignal } from "solid-js"
 
-import { ThemeToggle } from "~/components/ThemeToggle"
+import { SiteHeader } from "~/components/SiteHeader"
 import { Badge } from "~/components/ui/badge"
 import { buttonVariants } from "~/components/ui/button"
 import { Callout } from "~/components/ui/callout"
@@ -177,61 +177,58 @@ export function ReportPage(props: { data: ReportPageData }) {
 
   return (
     <div class="flex min-h-svh flex-col">
-      <header class="tgc-header py-8">
-        <div class="mx-auto grid max-w-[1100px] grid-cols-[minmax(0,1fr)_auto] items-start gap-4 px-5">
-          <div class="min-w-0">
-            <h1 class="m-0 text-[1.9rem] font-bold tracking-tight">
-              tgc benchmark report — {props.data.version}
-            </h1>
-            <p class="tgc-header-muted mt-1.5 text-[0.98rem]">
-              Release snapshot for <code>{props.data.tgcLabel}</code> against druntime&apos;s
-              default collector (<code>{props.data.conservativeLabel}</code>).
-            </p>
-            <div class="tgc-header-muted mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-[0.9rem]">
+      <SiteHeader
+        crumbs={[
+          { label: "tgc", href: props.data.repoUrl },
+          { label: "Benchmarks", href: props.data.versionsHref || "../" },
+          { label: props.data.version || "Report" }
+        ]}
+        title={`tgc benchmark report — ${props.data.version}`}
+        subtitle={
+          <>
+            Release snapshot for <code>{props.data.tgcLabel}</code> against druntime&apos;s default
+            collector (<code>{props.data.conservativeLabel}</code>).
+          </>
+        }
+        meta={
+          <>
+            <span>
+              Commit{" "}
+              <Show when={props.data.commit} fallback="unknown">
+                <a href={`${props.data.repoUrl}/commit/${props.data.commit}`}>{shortCommit()}</a>
+              </Show>
+            </span>
+            <span>
+              <Show when={props.data.runUrl} fallback="local render">
+                <a href={props.data.runUrl}>workflow run</a>
+              </Show>
+            </span>
+            <span>Generated {props.data.generatedAt}</span>
+            <span>{props.data.nResults} result files</span>
+            <span>
+              <a href="results.json">results.json</a>
+            </span>
+            <Show when={props.data.version}>
               <span>
-                Commit{" "}
-                <Show when={props.data.commit} fallback="unknown">
-                  <a href={`${props.data.repoUrl}/commit/${props.data.commit}`}>{shortCommit()}</a>
+                Release{" "}
+                <Show
+                  when={props.data.meta.release_url}
+                  fallback={<code>{props.data.version}</code>}
+                >
+                  <a href={props.data.meta.release_url}>
+                    <code>{props.data.version}</code>
+                  </a>
                 </Show>
               </span>
+            </Show>
+            <Show when={props.data.meta.changelog_url}>
               <span>
-                <Show when={props.data.runUrl} fallback="local render">
-                  <a href={props.data.runUrl}>workflow run</a>
-                </Show>
+                <a href={props.data.meta.changelog_url}>Changelog</a>
               </span>
-              <span>Generated {props.data.generatedAt}</span>
-              <span>{props.data.nResults} result files</span>
-              <span>
-                <a href="results.json">results.json</a>
-              </span>
-              <Show when={props.data.version}>
-                <span>
-                  Release{" "}
-                  <Show
-                    when={props.data.meta.release_url}
-                    fallback={<code>{props.data.version}</code>}
-                  >
-                    <a href={props.data.meta.release_url}>
-                      <code>{props.data.version}</code>
-                    </a>
-                  </Show>
-                </span>
-              </Show>
-              <Show when={props.data.meta.changelog_url}>
-                <span>
-                  <a href={props.data.meta.changelog_url}>Changelog</a>
-                </span>
-              </Show>
-              <Show when={props.data.versionsHref}>
-                <span>
-                  <a href={props.data.versionsHref}>All versions</a>
-                </span>
-              </Show>
-            </div>
-          </div>
-          <ThemeToggle />
-        </div>
-      </header>
+            </Show>
+          </>
+        }
+      />
 
       <div
         class="tgc-controls sticky top-0 z-30 border-b border-border py-2.5 backdrop-blur-md max-[800px]:static"

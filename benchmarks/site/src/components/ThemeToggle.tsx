@@ -18,10 +18,10 @@ export function ThemeToggle() {
       aria-label={label()}
       title={label()}
       onClick={toggleTheme}
-      class="shrink-0 rounded-lg border border-white/40 bg-transparent text-[var(--header-fg)] hover:bg-white/15 hover:text-[var(--header-fg)] focus-visible:ring-[var(--header-link)] focus-visible:ring-offset-[var(--header-bg)]"
+      class="size-9 shrink-0 rounded-md border border-white/35 bg-transparent text-[var(--topbar-fg)] hover:bg-white/15 hover:text-[var(--topbar-fg)] focus-visible:ring-[var(--topbar-link)] focus-visible:ring-offset-[var(--topbar-bg)]"
     >
-      <Sun class="hidden size-5 dark:block" aria-hidden="true" />
-      <Moon class="block size-5 dark:hidden" aria-hidden="true" />
+      <Sun class="hidden size-[1.15rem] dark:block" aria-hidden="true" />
+      <Moon class="block size-[1.15rem] dark:hidden" aria-hidden="true" />
     </Button>
   )
 }

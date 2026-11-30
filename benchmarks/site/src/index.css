@@ -48,6 +48,12 @@
     --caveat-bg: #f4edd8;
     --caveat-line: #b0984c;
     --caveat-ink: #5c4a12;
+    --topbar-bg: #132944;
+    --topbar-fg: #f4f8fc;
+    --topbar-muted: #9eb7d4;
+    --topbar-link: #b8d8ff;
+    --topbar-link-hover: #ffffff;
+    --topbar-border: #23436b;
     --header-bg: #1c1917;
     --header-fg: #faf7f2;
     --header-muted: #d6d3d1;
@@ -101,6 +107,12 @@
     --caveat-bg: #3a3420;
     --caveat-line: #8a7a3e;
     --caveat-ink: #f0e2b0;
+    --topbar-bg: #0c1b2e;
+    --topbar-fg: #eef5fc;
+    --topbar-muted: #8ea9c9;
+    --topbar-link: #a9d0ff;
+    --topbar-link-hover: #ffffff;
+    --topbar-border: #1d3554;
     --header-bg: #101217;
     --header-fg: #f3efe8;
     --header-muted: #c4c0ba;
@@ -139,6 +151,11 @@
 .tgc-link:hover,
 .tgc-link:focus-visible {
   color: var(--link-hover);
+}
+
+.tgc-topbar {
+  background: var(--topbar-bg);
+  color: var(--topbar-fg);
 }
 
 .tgc-header {

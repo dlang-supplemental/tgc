@@ -1,7 +1,7 @@
 import { ArrowRight } from "lucide-solid"
 import { For, Show } from "solid-js"
 
-import { ThemeToggle } from "~/components/ThemeToggle"
+import { SiteHeader } from "~/components/SiteHeader"
 import { Badge } from "~/components/ui/badge"
 import { buttonVariants } from "~/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~/components/ui/table"
@@ -11,20 +11,14 @@ import { cn } from "~/lib/utils"
 export function VersionsIndexPage(props: { data: IndexPageData }) {
   return (
     <div class="flex min-h-svh flex-col">
-      <header class="tgc-header py-8">
-        <div class="mx-auto grid max-w-[1100px] grid-cols-[minmax(0,1fr)_auto] items-start gap-4 px-5">
-          <div class="min-w-0">
-            <h1 class="m-0 text-[1.9rem] font-bold tracking-tight">
-              tgc benchmark reports by version
-            </h1>
-            <p class="tgc-header-muted mt-1.5 text-[0.98rem]">
-              Each release keeps its own snapshot. Use the comparator to evaluate GCs, versions, and
-              compilers side by side.
-            </p>
-          </div>
-          <ThemeToggle />
-        </div>
-      </header>
+      <SiteHeader
+        crumbs={[
+          { label: "tgc", href: props.data.repoUrl },
+          { label: "Benchmarks" }
+        ]}
+        title="tgc benchmark reports by version"
+        subtitle="Each release keeps its own snapshot. Use the comparator to evaluate GCs, versions, and compilers side by side."
+      />
 
       <main class="mx-auto w-full max-w-[1100px] flex-1 px-5 py-6">
         <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
