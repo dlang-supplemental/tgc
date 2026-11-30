@@ -426,17 +426,17 @@ string renderJson(const ref Options opt, StallPass[] stalls, ThroughputPass[] si
     buf.put("    {\n");
     kv(buf, "name", "parallel_alloc", true, 6);
     kv(buf, "title", "Multi-threaded parallel allocation throughput (4 worker threads)", true, 6);
-    kv(buf, "unit", "ms", true, 6);
-    buf.put(`      "higher_is_better": false,` ~ "\n");
-    kv(buf, "secondary_unit", "allocs_per_sec", true, 6);
-    writeStats(buf, parMs, 6, "summary");
-    writeStats(buf, parRate, 6, "allocs_per_sec_summary");
+    kv(buf, "unit", "allocs_per_sec", true, 6);
+    buf.put(`      "higher_is_better": true,` ~ "\n");
+    kv(buf, "secondary_unit", "ms", true, 6);
+    writeStats(buf, parRate, 6, "summary");
+    writeStats(buf, parMs, 6, "wall_ms_summary");
     buf.put(`      "passes": [` ~ "\n");
     foreach (i, p; parallels)
     {
         buf.put("        {\n");
-        buf.put(`          "wall_ms": ` ~ num(p.wallMs) ~ ",\n");
         buf.put(`          "allocs_per_sec": ` ~ num(p.allocsPerSec) ~ ",\n");
+        buf.put(`          "wall_ms": ` ~ num(p.wallMs) ~ ",\n");
         buf.put(`          "allocs": ` ~ p.allocs.to!string ~ "\n");
         buf.put(i + 1 == parallels.length ? "        }\n" : "        },\n");
     }

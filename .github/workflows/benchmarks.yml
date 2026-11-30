@@ -118,9 +118,9 @@ jobs:
           set -euo pipefail
           name="${{ matrix.compiler_name }}"
           if [[ "$name" == "ldc" ]]; then
-            ver="$(ldc2 --version 2>&1 | head -n 1)"
+            ver="$(sh benchmarks/capture_compiler_version.sh ldc2)"
           else
-            ver="$(dmd --version 2>&1 | head -n 1)"
+            ver="$(sh benchmarks/capture_compiler_version.sh dmd)"
           fi
           sh benchmarks/run_pair.sh \
             --bin tgc-benchmark \
@@ -177,7 +177,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ver="$(ldc2 --version 2>&1 | head -n 1)"
+          ver="$(sh benchmarks/capture_compiler_version.sh ldc2)"
           sh benchmarks/run_pair.sh \
             --bin tgc-benchmark \
             --job windows-arm64-ldc \
@@ -217,7 +217,7 @@ jobs:
               apt-get install -y --no-install-recommends ldc dub gcc libc6-dev
               ldc2 --version
               dub build --compiler=ldc2 --config=benchmark --build=release
-              ver="$(ldc2 --version 2>&1 | head -n 1)"
+              ver="$(sh benchmarks/capture_compiler_version.sh ldc2)"
               sh benchmarks/run_pair.sh \
                 --bin tgc-benchmark \
                 --job linux-x86-ldc \
@@ -267,7 +267,7 @@ jobs:
               export PATH="/tmp/dmd/dmd2/freebsd/bin64:$PATH"
               dmd --version
               dub build --compiler=dmd --config=benchmark --build=release
-              ver="$(dmd --version 2>&1 | head -n 1)"
+              ver="$(sh benchmarks/capture_compiler_version.sh dmd)"
               sh benchmarks/run_pair.sh \
                 --bin tgc-benchmark \
                 --job freebsd-x64-dmd \
@@ -280,7 +280,7 @@ jobs:
             else
               ldc2 --version
               dub build --compiler=ldc2 --config=benchmark --build=release
-              ver="$(ldc2 --version 2>&1 | head -n 1)"
+              ver="$(sh benchmarks/capture_compiler_version.sh ldc2)"
               sh benchmarks/run_pair.sh \
                 --bin tgc-benchmark \
                 --job freebsd-x64-ldc \

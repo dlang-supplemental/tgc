@@ -109,9 +109,20 @@ def render_versions_html(versions: list[dict], current: str) -> str:
         summary = html.escape(entry.get("summary") or "")
         commit = (entry.get("commit") or "")[:7]
         generated = entry.get("generated_at") or ""
+        tgc_ver = html.escape(entry.get("tgc_label") or entry.get("tgc_version") or name)
+        cons_vers = entry.get("conservative_versions") or []
+        cons_lab = entry.get("conservative_label") or ""
+        if cons_vers:
+            cons_html = "<br>".join(f"<code>{html.escape(v)}</code>" for v in cons_vers)
+        elif cons_lab:
+            cons_html = f"<code>{html.escape(cons_lab)}</code>"
+        else:
+            cons_html = "<code>conservative (unknown version)</code>"
         rows.append(
             "<tr>"
             f'<td><a href="{html.escape(name)}/">{html.escape(name)}</a>{latest}</td>'
+            f"<td><code>{tgc_ver}</code></td>"
+            f"<td>{cons_html}</td>"
             f"<td>{tag_html}</td>"
             f"<td>{changelog}</td>"
             f"<td><code>{html.escape(commit)}</code></td>"
@@ -134,7 +145,8 @@ def render_versions_html(versions: list[dict], current: str) -> str:
 </script>
 <style>
 {css}
-td:nth-child(6) {{ font-size: 0.92rem; }}
+td:nth-child(8) {{ font-size: 0.92rem; }}
+td:nth-child(2), td:nth-child(3) {{ white-space: nowrap; }}
 </style>
 </head>
 <body>
@@ -152,7 +164,7 @@ td:nth-child(6) {{ font-size: 0.92rem; }}
 Every page can compare itself with another saved version and switch between per-item and section-normalized bar scales.</p>
 <div class="table-wrap"><table class="versions-index">
 <thead><tr>
-  <th>Version</th><th>Release tag</th><th>Changelog</th><th>Commit</th>
+  <th>Version</th><th>tgc</th><th>conservative</th><th>Release tag</th><th>Changelog</th><th>Commit</th>
   <th>Generated (UTC)</th><th>What changed</th><th>Raw data</th>
 </tr></thead>
 <tbody>{''.join(rows)}</tbody>

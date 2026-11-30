@@ -185,18 +185,33 @@
       "</span><span class='pct'>" + esc(d.percent) + "</span></span>";
   }
 
-  function barLine(who, cls, value, unit, peak, caveat) {
+  function whoSpan(cls, name, ver) {
+    var extra = ver ? "<span class='who-ver'>" + esc(ver) + "</span>" : "";
+    return "<span class='who " + cls + "'>" + esc(name) + extra + "</span>";
+  }
+
+  function formatTgcVersion(version) {
+    var v = String(version || "").trim();
+    if (!v) return "";
+    if (/^v\d/i.test(v)) return "v" + v.slice(1);
+    if (/^\d/.test(v)) return "v" + v;
+    return v;
+  }
+
+  function barLine(name, cls, value, unit, peak, caveat, version, ratio) {
     var extra = caveat ? " caveat" : "";
+    var ratioHtml = "<div class='bar-ratio'>" + (ratio ? esc(ratio) : "") + "</div>";
     if (value == null || !isFinite(value)) {
-      return "<div class='bar-line'><span class='who " + cls + "'>" + esc(who) +
-        "</span><div class='bar-track'><span class='bar missing'></span></div>" +
-        "<span class='bar-value muted'>no data</span></div>";
+      return "<div class='bar-line'>" + whoSpan(cls, name, version || "") +
+        "<div class='bar-track'><span class='bar missing'></span></div>" +
+        "<span class='bar-value muted'>no data</span>" + ratioHtml + "</div>";
     }
     var width = peak > 0 ? Math.max(2, Math.min(100, (value / peak) * 100)) : 2;
-    return "<div class='bar-line'><span class='who " + cls + "'>" + esc(who) +
-      "</span><div class='bar-track'><span class='bar " + cls + extra + "' style='width:" +
+    return "<div class='bar-line'>" + whoSpan(cls, name, version || "") +
+      "<div class='bar-track'><span class='bar " + cls + extra + "' style='width:" +
       width.toFixed(1) + "%'></span></div>" +
-      "<span class='bar-value'>" + esc(fmtNum(value, unit)) + "</span></div>";
+      "<span class='bar-value'>" + esc(fmtNum(value, unit)) + "</span>" +
+      ratioHtml + "</div>";
   }
 
   function sectionPeak(benchName, unit) {
@@ -237,22 +252,23 @@
         var peak = state.scale === "section" ? sectionPeakVal : (itemVals.length ? Math.max.apply(null, itemVals) : 1);
         var tgcCaveat = caveatsFor(data.version, name, "tgc").length > 0;
         var cmpCaveat = state.compareOn && caveatsFor(state.compareVersion, name, "tgc").length > 0;
-        var lines = barLine("tgc", "tgc", tgc, unit, peak, tgcCaveat);
+        var tgcVer = p.tgc_version || formatTgcVersion(data.tgc_version || data.version) || "";
+        var consVer = p.conservative_version || "";
+        var tgcRatio = ratioText(tgc, cons, higher, name);
+        if (tgcRatio === "—") tgcRatio = "";
+        var lines = barLine("tgc", "tgc", tgc, unit, peak, tgcCaveat, tgcVer, tgcRatio);
         if (state.compareOn) {
-          lines += barLine("tgc " + (state.compareVersion || ""), "cmp", cmp, unit, peak, cmpCaveat);
+          var cmpVer = formatTgcVersion(state.compareVersion || "");
+          var cmpRatio = ratioText(cmp, cons, higher, name);
+          if (cmpRatio === "—") cmpRatio = "";
+          lines += barLine("tgc", "cmp", cmp, unit, peak, cmpCaveat, cmpVer, cmpRatio);
         }
-        lines += barLine("conservative", "cons", cons, unit, peak, false);
-        var ratio = ratioText(tgc, cons, higher, name);
-        var extra = "";
-        if (state.compareOn) {
-          extra = "<div class='compare-only'>" + deltaBadge(tgc, cmp, higher) + "</div>";
-        }
+        lines += barLine("conservative", "cons", cons, unit, peak, false, consVer, "");
         var pairClass = (tgcCaveat || cmpCaveat) ? "bar-pair caveat" : "bar-pair";
         html.push(
           "<div class='" + pairClass + "'>" +
             "<div class='bar-label'>" + esc(p.label) + "</div>" +
             "<div class='bar-lines'>" + lines + "</div>" +
-            "<div class='bar-ratio'>" + esc(ratio) + extra + "</div>" +
           "</div>"
         );
       });
@@ -272,11 +288,16 @@
       var plat = null;
       (data.platforms || []).forEach(function (p) { if (p.id === id) plat = p; });
       var other = otherPlatform(id);
-      var cur = plat ? medianOf(plat.tgc, "responsiveness_stall") : null;
+      var cons = plat ? medianOf(plat.conservative, "responsiveness_stall") : null;
       var old = other ? medianOf(other.tgc, "responsiveness_stall") : null;
-      slot.innerHTML = "<p class='metric-name'>" + esc(state.compareVersion || "other") +
-        " tgc: <strong>" + esc(fmtNum(old, "ms")) + "</strong></p>" +
-        deltaBadge(cur, old, false);
+      var cmpVer = formatTgcVersion(state.compareVersion || "");
+      var cmpRatio = ratioText(old, cons, false, "responsiveness_stall");
+      if (cmpRatio === "—") cmpRatio = "";
+      slot.innerHTML = "<div class='card-line'>" +
+        whoSpan("cmp", "tgc", cmpVer) +
+        "<span class='big'>" + esc(fmtNum(old, "ms")) + "</span>" +
+        "<span class='ratio'>" + esc(cmpRatio) + "</span>" +
+        "</div>";
     });
   }
 

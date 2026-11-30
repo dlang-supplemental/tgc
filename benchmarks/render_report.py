@@ -45,6 +45,132 @@ NOTES = (
 )
 
 
+def format_tgc_version(version: str | None) -> str:
+    """Normalize a tgc version id to the form used in labels, e.g. v0.2.0."""
+    v = (version or "").strip()
+    if not v:
+        return ""
+    if re.match(r"(?i)^v\d", v):
+        return "v" + v[1:]
+    if re.match(r"^\d", v):
+        return "v" + v
+    return v
+
+
+def tgc_label(version: str | None) -> str:
+    v = format_tgc_version(version)
+    return f"tgc {v}" if v else "tgc"
+
+
+def normalize_compiler_version(raw: str | None, compiler: str | None = None) -> str:
+    """Turn compiler --version text into a compact 'LDC 1.42.0 (D 2.112.1)' / 'DMD 2.114.0' label.
+
+    Never invent a frontend/D version that was not present in the recorded string.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if re.fullmatch(r"LDC\s+\d+(?:\.\d+){1,3}(?:\s+\(D\s+[^)]+\))?", text, re.I) and "the LLVM" not in text:
+        m = re.fullmatch(r"LDC\s+(\d+(?:\.\d+){1,3})(?:\s+\(D\s+([^)]+)\))?", text, re.I)
+        assert m
+        out = f"LDC {m.group(1)}"
+        if m.group(2):
+            out += f" (D {m.group(2)})"
+        return out
+    if re.fullmatch(r"DMD\s+\d+(?:\.\d+){1,3}", text, re.I):
+        m = re.fullmatch(r"DMD\s+(\d+(?:\.\d+){1,3})", text, re.I)
+        assert m
+        return f"DMD {m.group(1)}"
+
+    ldc = re.search(r"LDC\s*-\s*the LLVM D compiler\s*\(([^)]+)\)", text, re.I)
+    based = re.search(r"based on DMD\s+v?(\d+(?:\.\d+){1,3})", text, re.I)
+    dmd = re.search(r"DMD(?:32|64)?(?:\s+D)?\s*Compiler\s+v?(\d+(?:\.\d+){1,3})", text, re.I)
+    if ldc:
+        ver = ldc.group(1).strip().rstrip(":")
+        if based:
+            return f"LDC {ver} (D {based.group(1)})"
+        return f"LDC {ver}"
+    if dmd:
+        return f"DMD {dmd.group(1)}"
+
+    frontend = re.search(r"frontend\s+v?(\d+(?:\.\d+)?)", text, re.I)
+    if frontend:
+        return f"D {frontend.group(1)}"
+
+    bare = re.fullmatch(r"v?(\d+(?:\.\d+){1,3})", text)
+    if bare:
+        brand = {"ldc": "LDC", "dmd": "DMD", "gdc": "GDC"}.get((compiler or "").lower())
+        return f"{brand} {bare.group(1)}" if brand else bare.group(1)
+
+    cleaned = " ".join(text.replace("\r", "\n").split()).rstrip(":")
+    return cleaned
+
+
+def conservative_version_for(row: dict[str, Any] | None) -> str:
+    if not row:
+        return ""
+    return normalize_compiler_version(row.get("compiler_version"), row.get("compiler"))
+
+
+def conservative_label(row: dict[str, Any] | None) -> str:
+    ver = conservative_version_for(row)
+    return f"conservative ({ver})" if ver else "conservative (unknown version)"
+
+
+def unique_conservative_versions(pairs: list[dict[str, Any]]) -> list[str]:
+    seen: list[str] = []
+    for g in pairs:
+        row = g.get("conservative") or g.get("tgc") or g.get("meta") or {}
+        ver = conservative_version_for(row) or "unknown version"
+        if ver not in seen:
+            seen.append(ver)
+
+    def sort_key(v: str) -> tuple:
+        if v.startswith("DMD"):
+            return (0, v)
+        if v.startswith("LDC"):
+            return (1, v)
+        if v.startswith("GDC"):
+            return (2, v)
+        return (3, v)
+
+    return sorted(seen, key=sort_key)
+
+
+def conservative_legend(versions: list[str]) -> str:
+    if not versions:
+        return "conservative (unknown version)"
+    return "conservative (" + ", ".join(versions) + ")"
+
+
+def who_span(kind_cls: str, name: str, version: str = "") -> str:
+    extra = f'<span class="who-ver">{esc(version)}</span>' if version else ""
+    return f'<span class="who {kind_cls}">{esc(name)}{extra}</span>'
+
+
+def promote_parallel_alloc_throughput(row: dict[str, Any]) -> dict[str, Any]:
+    """If an older result stored parallel_alloc wall time as primary, promote allocs/s.
+
+    Applied in memory at load/render time so frozen history JSON is left unchanged.
+    """
+    for bench in row.get("benchmarks") or []:
+        if not isinstance(bench, dict) or bench.get("name") != "parallel_alloc":
+            continue
+        if bench.get("unit") == "allocs_per_sec" and bench.get("higher_is_better"):
+            continue
+        rate = bench.get("allocs_per_sec_summary")
+        if bench.get("unit") == "ms" and isinstance(rate, dict):
+            wall = bench.get("summary")
+            bench["unit"] = "allocs_per_sec"
+            bench["higher_is_better"] = True
+            bench["secondary_unit"] = "ms"
+            bench["summary"] = rate
+            if isinstance(wall, dict):
+                bench["wall_ms_summary"] = wall
+    return row
+
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Render tgc benchmark HTML report")
     p.add_argument("--input", type=Path, help="Directory to walk for per-job JSON results")
@@ -103,6 +229,7 @@ def load_results(root: Path) -> list[dict[str, Any]]:
             print(f"skip {path}: not a tgc-benchmark schema v{SCHEMA_VERSION} file", file=sys.stderr)
             continue
         data["_source"] = str(path)
+        promote_parallel_alloc_throughput(data)
         found.append(data)
     return found
 
@@ -114,6 +241,7 @@ def load_bundle(path: Path) -> dict[str, Any]:
     results = []
     for row in data["results"]:
         if isinstance(row, dict) and is_job_result(row):
+            promote_parallel_alloc_throughput(row)
             results.append(row)
     data = dict(data)
     data["results"] = results
@@ -374,30 +502,49 @@ def bar_row(
     higher_is_better: bool,
     kind: str = "",
     tgc_caveat: bool = False,
+    tgc_name: str = "tgc",
+    tgc_version: str = "",
+    cons_name: str = "conservative",
+    cons_version: str = "",
 ) -> str:
     values = [v for v in (tgc, cons) if v is not None and v > 0]
     peak = max(values) if values else 1.0
 
     def bar(val: float | None, kind_cls: str) -> str:
         if val is None:
-            return '<div class="bar-track"><span class="bar missing">no data</span></div>'
+            return (
+                '<div class="bar-track"><span class="bar missing"></span></div>'
+                '<span class="bar-value muted">no data</span>'
+            )
         width = max(2.0, min(100.0, (val / peak) * 100.0))
         extra = " caveat" if "tgc" in kind_cls and tgc_caveat else ""
         return (
             '<div class="bar-track">'
-            f'<span class="bar {kind_cls}{extra}" style="width:{width:.1f}%">{esc(fmt_num(val, unit))}</span>'
+            f'<span class="bar {kind_cls}{extra}" style="width:{width:.1f}%"></span>'
+            "</div>"
+            f'<span class="bar-value">{esc(fmt_num(val, unit))}</span>'
+        )
+
+    def line(kind_cls: str, name: str, version: str, val: float | None, ratio: str) -> str:
+        return (
+            '<div class="bar-line">'
+            f"{who_span(kind_cls, name, version)}"
+            f"{bar(val, kind_cls)}"
+            f'<div class="bar-ratio">{esc(ratio) if ratio else ""}</div>'
             "</div>"
         )
 
     pair_cls = "bar-pair caveat" if tgc_caveat else "bar-pair"
+    tgc_ratio = ratio_text(tgc, cons, higher_is_better, kind)
+    if tgc_ratio == "—":
+        tgc_ratio = ""
     return (
         f'<div class="{pair_cls}">'
         f'<div class="bar-label">{esc(label)}</div>'
         f'<div class="bar-lines">'
-        f'<div class="bar-line"><span class="who tgc">tgc</span>{bar(tgc, "tgc")}</div>'
-        f'<div class="bar-line"><span class="who cons">conservative</span>{bar(cons, "cons")}</div>'
+        f'{line("tgc", tgc_name, tgc_version, tgc, tgc_ratio)}'
+        f'{line("cons", cons_name, cons_version, cons, "")}'
         f"</div>"
-        f'<div class="bar-ratio">{esc(ratio_text(tgc, cons, higher_is_better, kind))}</div>'
         f"</div>"
     )
 
@@ -472,13 +619,19 @@ def side_summary(row: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-def report_platforms(pairs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def report_platforms(pairs: list[dict[str, Any]], version: str = "") -> list[dict[str, Any]]:
     platforms = []
+    tgc_ver = format_tgc_version(version)
     for g in pairs:
+        cons_row = g.get("conservative") or g.get("tgc") or {}
         platforms.append(
             {
                 "id": g["id"],
                 "label": g["label"],
+                "tgc_version": tgc_ver,
+                "tgc_label": tgc_label(version),
+                "conservative_version": conservative_version_for(cons_row) or "unknown version",
+                "conservative_label": conservative_label(cons_row),
                 "tgc": side_summary(g["tgc"]),
                 "conservative": side_summary(g["conservative"]),
             }
@@ -515,6 +668,7 @@ def summarize_bundle(bundle: dict[str, Any], catalog: dict[str, dict[str, Any]])
     version = str(bundle.get("version") or "")
     pairs = group_pairs(list(bundle.get("results") or []))
     meta = meta_for(version, catalog)
+    cons_vers = unique_conservative_versions(pairs)
     return {
         "id": version or meta.get("id") or "",
         "release_tag": meta.get("release_tag") or version,
@@ -524,8 +678,12 @@ def summarize_bundle(bundle: dict[str, Any], catalog: dict[str, dict[str, Any]])
         "commit": bundle.get("commit") or "",
         "generated_at": bundle.get("generated_at") or "",
         "run_url": bundle.get("run_url") or "",
+        "tgc_version": format_tgc_version(version) or version,
+        "tgc_label": tgc_label(version),
+        "conservative_versions": cons_vers,
+        "conservative_label": conservative_legend(cons_vers),
         "benches": bench_list(pairs),
-        "platforms": report_platforms(pairs),
+        "platforms": report_platforms(pairs, version),
     }
 
 
@@ -598,6 +756,10 @@ def render_html(
     version = meta.get("version") or ""
     versions_href = meta.get("versions_href") or ""
     version_meta = meta.get("version_meta") or default_meta(version)
+    tgc_lab = tgc_label(version)
+    tgc_ver = format_tgc_version(version)
+    cons_vers = unique_conservative_versions(pairs)
+    cons_lab = conservative_legend(cons_vers)
     css = read_asset("report.css")
     js = read_asset("report.js")
     theme_init = read_asset("theme-init.js")
@@ -658,14 +820,26 @@ def render_html(
     for g in headline_jobs:
         tgc = median_of(g["tgc"], "responsiveness_stall") if g["tgc"] else None
         cons = median_of(g["conservative"], "responsiveness_stall") if g["conservative"] else None
+        cons_row = g.get("conservative") or g.get("tgc") or {}
+        stall_ratio = ratio_text(tgc, cons, False, "responsiveness_stall")
+        if stall_ratio == "—":
+            stall_ratio = ""
         cards.append(
             f"<article class='card' data-card-platform='{esc(g['id'])}'>"
             f"<h3>{esc(g['label'])}</h3>"
             "<p class='metric-name'>Median worst main-thread stall</p>"
-            f"<p class='big'><span class='tgc'>{esc(fmt_num(tgc, 'ms'))}</span>"
-            f"<span class='vs'> vs </span>"
-            f"<span class='cons'>{esc(fmt_num(cons, 'ms'))}</span></p>"
-            f"<p class='ratio'>{esc(ratio_text(tgc, cons, False, 'responsiveness_stall'))}</p>"
+            "<div class='card-metrics'>"
+            "<div class='card-line'>"
+            f"{who_span('tgc', 'tgc', tgc_ver)}"
+            f"<span class='big tgc'>{esc(fmt_num(tgc, 'ms'))}</span>"
+            f"<span class='ratio'>{esc(stall_ratio)}</span>"
+            "</div>"
+            "<div class='card-line'>"
+            f"{who_span('cons', 'conservative', conservative_version_for(cons_row) or 'unknown version')}"
+            f"<span class='big cons'>{esc(fmt_num(cons, 'ms'))}</span>"
+            "<span class='ratio'></span>"
+            "</div>"
+            "</div>"
             "<div class='card-compare compare-only'></div>"
             "</article>"
         )
@@ -703,6 +877,7 @@ def render_html(
                 )
                 + "</tr>"
             )
+            cons_row = g.get("conservative") or g.get("tgc") or {}
             bars.append(
                 bar_row(
                     g["label"],
@@ -712,13 +887,18 @@ def render_html(
                     higher,
                     name,
                     tgc_caveat=bool(applied),
+                    tgc_name="tgc",
+                    tgc_version=tgc_ver,
+                    cons_name="conservative",
+                    cons_version=conservative_version_for(cons_row) or "unknown version",
                 )
             )
 
         details = []
         for g in pairs:
             blocks = []
-            for label, row in (("tgc", g["tgc"]), ("conservative", g["conservative"])):
+            cons_row = g.get("conservative") or g.get("tgc") or {}
+            for label, row in ((tgc_lab, g["tgc"]), (conservative_label(cons_row), g["conservative"])):
                 blocks.append(
                     f"<div class='pass-block'><h4>{esc(label)}</h4>{pass_table(find_bench(row, name) if row else None)}</div>"
                 )
@@ -740,7 +920,7 @@ def render_html(
             "<div class='table-wrap'><table class='cmp'>"
             "<thead><tr>"
             "<th rowspan='2'>Platform</th>"
-            "<th colspan='4'>tgc</th>"
+            f"<th colspan='4'>{esc(tgc_lab)}</th>"
             "<th colspan='4'>conservative</th>"
             "<th rowspan='2'>tgc vs conservative</th>"
             "<th rowspan='2' class='compare-col'>tgc vs <span class='compare-ver-label'>other version</span></th>"
@@ -761,7 +941,7 @@ def render_html(
         env_rows.append(
             "<tr>"
             f"<td>{esc(g['label'])}</td>"
-            f"<td>{esc(row.get('compiler_version'))}</td>"
+            f"<td>{esc(normalize_compiler_version(row.get('compiler_version'), row.get('compiler')) or row.get('compiler_version') or 'unknown version')}</td>"
             f"<td>{esc((row.get('commit') or commit)[:12])}</td>"
             f"<td>{esc(row.get('generated_at'))}</td>"
             f"<td>{esc('yes' if g['emulated'] else 'no')}</td>"
@@ -797,7 +977,7 @@ def render_html(
   <div class="wrap header-inner">
     <div class="header-copy">
     <h1>tgc benchmark report</h1>
-    <p>Thread-local GC (<code>tgc</code>) versus druntime's default stop-the-world collector (<code>conservative</code>).</p>
+    <p>Thread-local GC (<code>{esc(tgc_lab)}</code>) versus druntime's default stop-the-world collector (<code>{esc(cons_lab)}</code>).</p>
     <div class="meta">
       <span>Commit {commit_html}</span>
       <span>{run_html}</span>
@@ -826,7 +1006,7 @@ def render_html(
       </select>
       <span id="compare-unavailable-tip" class="compare-tip" role="tooltip">No other saved versions are available to compare.</span>
       <span id="compare-status" class="compare-status" role="status" hidden></span>
-      <span class="compare-hint">When on, the other version's tgc numbers and speedup sit next to each row.</span>
+      <span class="compare-hint">When on, the other version's tgc bars are added. Multipliers on every tgc row are versus this report's conservative baseline.</span>
     </div>
   </div>
 </div>
@@ -834,9 +1014,9 @@ def render_html(
   {callout_html}
   <p class="note">{esc(NOTES)}</p>
   <p class="series-legend" aria-label="Series colors">
-    <span><span class="swatch tgc"></span>tgc (this version)</span>
-    <span><span class="swatch cons"></span>conservative</span>
-    <span class="compare-only"><span class="swatch cmp"></span>tgc (compare version)</span>
+    <span><span class="swatch tgc"></span>{esc(tgc_lab)}</span>
+    <span><span class="swatch cons"></span>{esc(cons_lab)}</span>
+    <span class="compare-only"><span class="swatch cmp"></span>tgc <span class="compare-ver-label">compare version</span></span>
   </p>
   <h2>Headline: worst main-thread stall</h2>
   <p class="muted">While a worker thread allocates and calls <code>GC.collect()</code>, the main thread ticks with a 1&nbsp;ms sleep and records the worst tick. Lower is better. This is tgc's core advantage over a process-wide stop-the-world collector.</p>
@@ -889,13 +1069,18 @@ def write_report(
 ) -> Path:
     version_meta = meta_for(version, catalog)
     caveat_list = list(caveats or [])
+    cons_vers = unique_conservative_versions(pairs)
     report_data = {
         "version": version,
         "versionsHref": versions_href,
         "dataHref": data_href,
         "meta": version_meta,
+        "tgc_version": format_tgc_version(version) or version,
+        "tgc_label": tgc_label(version),
+        "conservative_versions": cons_vers,
+        "conservative_label": conservative_legend(cons_vers),
         "benches": bench_list(pairs),
-        "platforms": report_platforms(pairs),
+        "platforms": report_platforms(pairs, version),
         "compare": [c for c in compare if c.get("id") and c.get("id") != version and c.get("platforms")],
         "caveats": caveat_list,
     }
