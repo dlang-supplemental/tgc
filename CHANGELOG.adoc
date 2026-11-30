@@ -1,7 +1,7 @@
 = changelog
 
 [[changelog-v0.2.0]]
-== 0.2.0 - 2026-11-29
+== 0.2.0 - 2026-11-30
 
 === Per-thread pool allocator replaces malloc + linked list
 
@@ -32,6 +32,10 @@
 * Each versioned page names its release tag (linking to the GitHub release), links to that version's changelog entry, and opens with a short summary of the architectural change behind the numbers. Metadata lives in `benchmarks/history/versions.json`.
 * A Compare-with toggle places another saved version's tgc results and speedup/delta beside each row and bar, so long sections can be compared without flipping pages. Bar charts offer a default per-item scale tab and a section-normalized scale tab (like units only). Older history pages are re-rendered with the same controls.
 * Report colors distinguish collectors as series A vs B (cobalt for tgc, ochre for conservative, violet for a compared version) instead of red vs green. Known measurement artifacts are flagged on the affected rows: from v0.2.0, `single_thread_throughput` includes a 256 MiB unmap carry-over from the preceding stall test.
+* Each report names the collector versions (`tgc v0.2.0` vs `conservative (LDC ... (D ...))`, and historical pages use the versions frozen in that run) so comparisons track runtime changes over time. CI captures the D frontend version with `benchmarks/capture_compiler_version.sh`.
+* `Nx faster/slower` multipliers sit on each tgc row, relative to the current conservative baseline, so historical and current tgc rows line up in one column.
+* `parallel_alloc` is reported as an allocation rate (`allocs_per_sec`, higher is better), with wall time secondary. Older frozen JSON is displayed the same way.
+* Report pages include a light/dark theme toggle (sun/moon in the header, `prefers-color-scheme` with live OS updates) and restored dark-mode tab contrast.
 
 == 2026-11-29
 
