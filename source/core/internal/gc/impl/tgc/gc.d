@@ -69,7 +69,7 @@ import core.checkedint : addu;
 import core.thread.threadbase : ThreadBase;
 import core.thread.osthread : Thread;
 import core.thread.context : StackContext;
-import core.time : MonoTime, Duration;
+import core.time : MonoTime, Duration, dur, convClockFreq;
 
 import cstdlib = core.stdc.stdlib : malloc;
 import core.stdc.string : memcpy, memset;
@@ -188,6 +188,14 @@ private enum size_t minCollectThreshold = 4 * 1024 * 1024;
 /// Orphan count above which any collecting thread may adopt orphans if
 /// `mainHeap` is idle and not collecting.
 private enum size_t orphanOverflowThreshold = 16;
+/// Minimum unpaused recovery window after a region collection parks other
+/// members (spin-yielded to avoid Windows 15.6 ms Sleep(1) quantization).
+private enum long regionMinCooldownNs = 200_000;        // 200 us
+/// Above this remaining wait, use OS Thread.sleep instead of Thread.yield.
+private enum long regionSleepThresholdNs = 1_000_000;   // 1 ms
+/// Upper bound on a single post-pause recovery window (bounds delay after
+/// external OS/debugger hiccups while ensuring large unpaused slices).
+private enum long regionMaxCooldownNs = 200_000_000;    // 200 ms
 
 private struct BinCursor
 {
@@ -226,6 +234,9 @@ private struct ThreadHeap
     bool inFinalizer;
     bool markOverflow;       /// mark stack failed to grow; drain falls back to full scan
     shared bool retiring;    /// set while exiting thread removes itself from regions
+    /// Monotonic tick deadline before which no region collection should
+    /// re-park this thread (covers overlapping regions).
+    shared long parkedUntilTicks;
     ThreadHeap* nextOrphan;
 
     /// Held while the pool set (index) changes. Region collectors take it
@@ -474,6 +485,41 @@ private void spinPause() nothrow @nogc
     Thread.yield();
 }
 
+private void updateMaxTicks(ref shared long target, long deadline) nothrow @nogc
+{
+    for (;;)
+    {
+        const cur = atomicLoad!(MemoryOrder.acq)(target);
+        if (deadline <= cur || cas(&target, cur, deadline))
+            return;
+    }
+}
+
+private long cooldownNsForPause(long pauseNs) nothrow @nogc
+{
+    if (pauseNs < regionMinCooldownNs)
+        return regionMinCooldownNs;
+    if (pauseNs > regionMaxCooldownNs)
+        return regionMaxCooldownNs;
+    return pauseNs;
+}
+
+/// Wait outside all locks until monotonic tick `untilTicks` is reached.
+private void paceWaitUntil(long untilTicks) nothrow @nogc
+{
+    for (;;)
+    {
+        const now = MonoTime.currTime.ticks;
+        if (now >= untilTicks)
+            return;
+        const remNs = convClockFreq(untilTicks - now, MonoTime.ticksPerSecond, 1_000_000_000);
+        if (remNs >= regionSleepThresholdNs)
+            Thread.sleep(dur!"nsecs"(remNs));
+        else
+            Thread.yield();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Shared regions
 // ---------------------------------------------------------------------------
@@ -535,6 +581,9 @@ private struct Region
     OsVec!ThreadBase parked;   /// scratch: members parked by a collection
     long lastPauseNs;
     long maxPauseNs;
+    /// Monotonic tick deadline before which the next collection of this region
+    /// waits outside all locks after parking other members.
+    shared long cooldownUntilTicks;
 
     static Region* create(uint id) nothrow @nogc
     {
@@ -1414,23 +1463,64 @@ class ThreadGC : GC
     {
         if (tlsInFinalizerDepth > 0 || r.lock.heldByMe())
             return; // called from a finalizer
+        if (onlyIfThreshold
+            && atomicLoad!(MemoryOrder.raw)(*cast(shared(size_t)*) &r.heap.allocSinceCollect)
+                < atomicLoad!(MemoryOrder.raw)(*cast(shared(size_t)*) &r.heap.threshold))
+            return;
         auto self = ThreadBase.getThis();
-        const t0 = MonoTime.currTime;
 
-        regionCollectLock.lock();
-        bool collectLockHeld = true;
+        // Wait out any active region cooldown before contending on locks.
+        const preUntil = atomicLoad!(MemoryOrder.acq)(r.cooldownUntilTicks);
+        if (preUntil > 0)
+            paceWaitUntil(preUntil);
+
+        bool collectLockHeld = false;
+        for (;;)
+        {
+            regionCollectLock.lock();
+            collectLockHeld = true;
+            r.lock.lock();
+
+            auto rhCheck = r.heap;
+            if ((onlyIfThreshold && rhCheck.allocSinceCollect < rhCheck.threshold)
+                || rhCheck.collecting || rhCheck.inFinalizer)
+            {
+                r.lock.unlock();
+                collectLockHeld = false;
+                regionCollectLock.unlock();
+                return;
+            }
+
+            // Re-check under r.lock against racing collectors and overlapping
+            // regions that just parked one of our members.
+            long needUntil = atomicLoad!(MemoryOrder.acq)(r.cooldownUntilTicks);
+            foreach (i; 0 .. r.members.len)
+            {
+                auto m = r.members.ptr[i];
+                if (m.thread !is self)
+                {
+                    const mt = atomicLoad!(MemoryOrder.acq)(m.heap.parkedUntilTicks);
+                    if (mt > needUntil)
+                        needUntil = mt;
+                }
+            }
+            if (needUntil > 0 && needUntil > MonoTime.currTime.ticks)
+            {
+                r.lock.unlock();
+                collectLockHeld = false;
+                regionCollectLock.unlock();
+                paceWaitUntil(needUntil);
+                continue;
+            }
+            break;
+        }
         scope (exit)
             if (collectLockHeld)
                 regionCollectLock.unlock();
-
-        r.lock.lock();
         scope (exit) r.lock.unlock();
 
+        const t0 = MonoTime.currTime;
         auto rh = r.heap;
-        if (onlyIfThreshold && rh.allocSinceCollect < rh.threshold)
-            return;
-        if (rh.collecting || rh.inFinalizer)
-            return;
 
         rh.collecting = true;
         scope (exit) rh.collecting = false;
@@ -1443,6 +1533,7 @@ class ThreadGC : GC
             rh.index.pools.ptr[pi].clearMarks();
 
         long pauseNs = 0;
+        size_t parkedOthers = 0;
         {
             // Lock barriers, taken before anyone is suspended so that no member
             // is parked while holding a lock this collection needs: the thread
@@ -1498,7 +1589,10 @@ class ThreadGC : GC
             foreach (i; 0 .. r.parked.len)
             {
                 if (druntimeSuspend(cast(Thread) cast(void*) r.parked.ptr[i]))
+                {
                     signalled++;
+                    parkedOthers++;
+                }
                 else
                     r.parked.ptr[i] = null; // exited meanwhile
                 suspendedCount = i + 1;
@@ -1581,6 +1675,26 @@ class ThreadGC : GC
             pauseNs = (MonoTime.currTime - tPark).total!"nsecs";
         }
 
+        // Record per-member recovery deadline BEFORE releasing regionCollectLock
+        // so overlapping regions cannot re-park these members during our sweep.
+        if (parkedOthers > 0)
+        {
+            const waitNs = cooldownNsForPause(pauseNs);
+            const memberDeadline = (MonoTime.currTime + dur!"nsecs"(waitNs)).ticks;
+            foreach (i; 0 .. r.members.len)
+            {
+                auto m = r.members.ptr[i];
+                if (m.thread is self)
+                    continue;
+                foreach (j; 0 .. r.parked.len)
+                    if (r.parked.ptr[j] is m.thread)
+                    {
+                        updateMaxTicks(m.heap.parkedUntilTicks, memberDeadline);
+                        break;
+                    }
+            }
+        }
+
         collectLockHeld = false;
         regionCollectLock.unlock();
 
@@ -1603,6 +1717,14 @@ class ThreadGC : GC
         r.lastPauseNs = pauseNs;
         if (pauseNs > r.maxPauseNs)
             r.maxPauseNs = pauseNs;
+        // Record region cooldown right before releasing r.lock so waiters on
+        // r.lock (attach/detach/malloc/removeMember) get an uncontended window.
+        if (parkedOthers > 0)
+        {
+            const waitNs = cooldownNsForPause(pauseNs);
+            const regionDeadline = (MonoTime.currTime + dur!"nsecs"(waitNs)).ticks;
+            updateMaxTicks(r.cooldownUntilTicks, regionDeadline);
+        }
 
         recordCollection((MonoTime.currTime - t0).total!"nsecs", pauseNs);
     }
