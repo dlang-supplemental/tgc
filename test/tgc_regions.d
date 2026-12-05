@@ -880,3 +880,127 @@ unittest // #9: collectRegion keeps fiber-stack region roots alive across pushCo
     assert(ctxFiberFailure is null, ctxFiberFailure ? ctxFiberFailure.msg : "");
     assert(atomicLoad(regionCols) >= 10, "region collector made insufficient progress");
 }
+
+unittest // #4/#8: rapid Thread.start under concurrent collectRegion never throws, hangs, or leaks locks
+{
+    auto r = Region.create();
+    r.attach();
+    scope (exit) r.detach();
+
+    // Keep a region block reachable only from main's stack/registers while
+    // main hammers Thread.start (ZwCreateThreadEx on Windows).
+    auto mainLive = r.make!(int[])(64);
+    foreach (k, ref x; mainLive)
+        x = 0x5A5A0000 + cast(int) k;
+
+    shared bool bystanderReady;
+    shared bool collectorReady;
+    shared bool stop;
+    shared size_t regionCols;
+    __gshared Throwable bystanderErr;
+    __gshared Throwable collectorErr;
+    bystanderErr = null;
+    collectorErr = null;
+    scope (exit)
+    {
+        bystanderErr = null;
+        collectorErr = null;
+    }
+
+    // Second attached member so multi-member suspend/resume and backout paths
+    // are both exercised while main is in Thread.start.
+    bool bystanderJoined = false;
+    auto bystander = new Thread({
+        try
+        {
+            r.attach();
+            scope (exit) r.detach();
+            auto bLive = r.make!(int[])(64);
+            foreach (k, ref x; bLive)
+                x = 0x3C3C0000 + cast(int) k;
+            atomicStore(bystanderReady, true);
+            while (!atomicLoad(stop))
+            {
+                foreach (k, x; bLive)
+                    assert(x == 0x3C3C0000 + cast(int) k, "bystander region block freed prematurely");
+                Thread.yield();
+            }
+        }
+        catch (Throwable e)
+            bystanderErr = e;
+    });
+    bystander.start();
+    scope (exit)
+    {
+        if (!bystanderJoined)
+        {
+            atomicStore(stop, true);
+            bystander.join();
+            bystanderJoined = true;
+        }
+    }
+
+    bool collectorJoined = false;
+    auto collector = new Thread({
+        try
+        {
+            r.attach();
+            scope (exit) r.detach();
+            atomicStore(collectorReady, true);
+            while (!atomicLoad(stop))
+            {
+                overwriteRegion(r, 32, 40);
+                r.collect();
+                atomicOp!"+="(regionCols, 1);
+            }
+        }
+        catch (Throwable e)
+            collectorErr = e;
+    });
+    collector.start();
+    scope (exit)
+    {
+        if (!collectorJoined)
+        {
+            atomicStore(stop, true);
+            collector.join();
+            collectorJoined = true;
+        }
+    }
+
+    assert(waitFor(() => atomicLoad(bystanderReady) && atomicLoad(collectorReady)));
+
+    const t0 = MonoTime.currTime;
+    size_t pairs = 0;
+    while ((pairs < 40 || atomicLoad(regionCols) < 5) && MonoTime.currTime - t0 < 5.seconds)
+    {
+        const i = cast(int) pairs;
+        auto w1 = new Thread({ int v = i; v += 1; });
+        auto w2 = new Thread({ int v = i; v += 2; });
+        w1.start();
+        w2.start();
+        w1.join();
+        w2.join();
+        pairs++;
+    }
+    const elapsed = MonoTime.currTime - t0;
+
+    atomicStore(stop, true);
+    collector.join();
+    collectorJoined = true;
+    bystander.join();
+    bystanderJoined = true;
+
+    assert(collectorErr is null, collectorErr ? collectorErr.msg : "");
+    assert(bystanderErr is null, bystanderErr ? bystanderErr.msg : "");
+    assert(atomicLoad(regionCols) >= 5, "region collector made insufficient progress");
+    assert(elapsed < 10.seconds, "Thread.start + collectRegion stress exceeded 10s bound");
+    foreach (k, x; mainLive)
+        assert(x == 0x5A5A0000 + cast(int) k, "main region block freed during Thread.start stress");
+
+    // Verify all GC/region/orphan/thread-list locks remain healthy after stress.
+    auto probe = r.malloc(64);
+    assert(probe !is null && r.owns(probe));
+    r.collect();
+    GC.collect();
+}
