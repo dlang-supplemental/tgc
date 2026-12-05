@@ -397,3 +397,172 @@ unittest // a suspended fiber's stack keeps its objects alive
     foreach (x; seen)
         assert(x == 7, "object referenced only by a suspended fiber was freed");
 }
+
+// ---- audit regressions (#6, #7, #9, #13, #14) -------------------------------
+
+unittest // #6: appending to a non-tail slice of a large array must not bloat its block
+{
+    auto c = new int[](2000); // 8000 bytes -> 8 KiB large block
+    foreach (i, ref x; c)
+        x = cast(int) i;
+    auto base = GC.addrOf(c.ptr);
+    assert(base !is null);
+    const sz0 = GC.sizeOf(base);
+    assert(sz0 >= 8192);
+
+    // Slice ends within 1 page of capacity; prior bug underflowed `need` and
+    // extended the large block by 4 KiB on every failed in-place append.
+    foreach (iter; 0 .. 16)
+    {
+        auto d = c[0 .. 1900];
+        d ~= 999 + iter;
+        assert(d.ptr !is c.ptr);
+        assert(c[1900] == 1900);
+    }
+    assert(GC.sizeOf(base) == sz0, "failed non-tail large slice append bloated the block");
+}
+
+unittest // #6 & #14: overflow in realloc / reserve, and 16-byte shrink stays in place
+{
+    auto p = cast(ubyte*) GC.malloc(8 * 1024, GC.BlkAttr.NO_SCAN);
+    p[0] = 0xAB;
+    p[4095] = 0xCD;
+    bool oom = false;
+    void* res = null;
+    try
+        res = GC.realloc(p, size_t.max - 16);
+    catch (OutOfMemoryError)
+        oom = true;
+    assert(oom || res is null, "overflowing realloc must fail cleanly");
+    assert(GC.sizeOf(p) >= 8 * 1024 && p[0] == 0xAB && p[4095] == 0xCD,
+        "overflowing realloc corrupted the original large block");
+    GC.free(p);
+
+    bool reserveOom = false;
+    try
+        cast(void) GC.reserve(size_t.max - 16);
+    catch (OutOfMemoryError)
+        reserveOom = true;
+    assert(reserveOom, "overflowing reserve must throw OutOfMemoryError");
+
+    // 16-byte block shrinking to <= 8 bytes stays in place.
+    auto small = cast(ubyte*) GC.malloc(16, GC.BlkAttr.NO_SCAN);
+    small[0] = 77;
+    auto shrunk = cast(ubyte*) GC.realloc(small, 4);
+    assert(shrunk is small && shrunk[0] == 77, "16-byte shrink should stay in place");
+    GC.free(shrunk);
+
+    // Unmatched GC.enable() must not drive disableDepth negative.
+    GC.enable();
+    GC.enable();
+    GC.disable();
+    GC.enable();
+}
+
+unittest // #7: concurrent cross-thread query/setAttr/clrAttr while owner allocs/frees large blocks
+{
+    shared bool stop;
+    shared void* currentPtr;
+    shared bool bad;
+
+    auto reader = new Thread({
+        while (!atomicLoad(stop))
+        {
+            auto p = cast(void*) atomicLoad(currentPtr);
+            if (p is null)
+                continue;
+            auto q = GC.query(p);
+            if (q.base !is null && q.size == 0)
+                atomicStore(bad, true);
+            cast(void) GC.addrOf(p);
+            cast(void) GC.sizeOf(p);
+            cast(void) GC.getAttr(p);
+            cast(void) GC.setAttr(p, GC.BlkAttr.NO_MOVE);
+            cast(void) GC.clrAttr(p, GC.BlkAttr.NO_MOVE);
+        }
+    });
+    reader.start();
+
+    foreach (i; 0 .. 2000)
+    {
+        auto p = cast(ubyte*) GC.malloc(12 * 1024, GC.BlkAttr.NO_SCAN);
+        atomicStore(currentPtr, cast(shared void*)(p + 5000));
+        GC.free(p);
+        // After free, a concurrent setAttr must never resurrect A_ALLOC.
+        assert(GC.sizeOf(p) == 0, "freed block was resurrected by concurrent changeAttr");
+    }
+    atomicStore(stop, true);
+    reader.join();
+    assert(!atomicLoad(bad), "concurrent lookupGlobal returned a zero-sized live block");
+}
+
+unittest // #9: sibling thread switching fibers concurrently while another collects with a suspended fiber
+{
+    shared bool stop;
+    auto switcher = new Thread({
+        auto f1 = new Fiber({
+            foreach (_; 0 .. 200)
+                Fiber.yield();
+        });
+        auto f2 = new Fiber({
+            foreach (_; 0 .. 200)
+                Fiber.yield();
+        });
+        while (!atomicLoad(stop))
+        {
+            if (f1.state == Fiber.State.TERM)
+                f1.reset();
+            if (f2.state == Fiber.State.TERM)
+                f2.reset();
+            f1.call();
+            f2.call();
+        }
+    });
+    switcher.start();
+
+    int[] seen;
+    auto mine = new Fiber({
+        auto keep = new int[](256);
+        keep[] = 42;
+        Fiber.yield();
+        seen = keep.dup;
+    });
+    mine.call();
+    foreach (_; 0 .. 30)
+    {
+        churn(500);
+        GC.collect();
+    }
+    mine.call();
+    atomicStore(stop, true);
+    switcher.join();
+
+    assert(seen.length == 256);
+    foreach (x; seen)
+        assert(x == 42);
+}
+
+unittest // #13: orphan overflow adoption when main does not collect
+{
+    classDtors = 0;
+    // Spawn more than orphanOverflowThreshold (16) short-lived workers while
+    // main sits idle; then have a *worker* (not main) collect and adopt them.
+    foreach (_; 0 .. 20)
+    {
+        auto t = new Thread({
+            makeClasses(20);
+        });
+        t.start();
+        t.join();
+    }
+    auto adopter = new Thread({
+        foreach (_; 0 .. 3)
+        {
+            churn(500);
+            GC.collect();
+        }
+    });
+    adopter.start();
+    adopter.join();
+    assert(classDtors >= 250, "orphaned heaps were not adopted by collecting worker");
+}

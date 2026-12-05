@@ -434,3 +434,261 @@ unittest
     // scheduling noise shows up here.
     assert(worst < 100.msecs, "a region collection paused a non-member thread");
 }
+
+// ---- audit regressions (#3, #4, #5, #8, #10, #11, #14) ----------------------
+
+__gshared Region finR2;
+__gshared void* finLocalPtr;
+shared int finSawInFinalizer;
+shared int finTotalRan;
+
+class RegionFinalizerChecks
+{
+    int[8] data;
+    ~this()
+    {
+        if (GC.inFinalizer())
+            atomicOp!"+="(finSawInFinalizer, 1);
+        // Must all be safe no-ops (no deadlock with R1.lock / regionCollectLock / R2.lock)
+        GC.collect();
+        finR2.collect();
+        GC.free(finLocalPtr);
+        atomicOp!"+="(finTotalRan, 1);
+    }
+}
+
+class PrivateFinalizerCallsCollect
+{
+    int x;
+    ~this()
+    {
+        assert(GC.inFinalizer());
+        GC.collect(); // must not collect joined regions from inside a private finalizer
+    }
+}
+
+pragma(inline, false) void makeRegionFinChecks(Region r, int n)
+{
+    auto s = r.enter();
+    foreach (i; 0 .. n)
+    {
+        auto o = new RegionFinalizerChecks;
+        o.data[0] = i;
+    }
+}
+
+pragma(inline, false) void makePrivateFinCollect(int n)
+{
+    foreach (i; 0 .. n)
+    {
+        auto o = new PrivateFinalizerCallsCollect;
+        o.x = i;
+    }
+}
+
+unittest // #3: region finalizer sets GC.inFinalizer(), avoids AB-BA deadlock, and private finalizer skips regions
+{
+    auto r1 = Region.create();
+    auto r2 = Region.create();
+    r1.attach();
+    r2.attach();
+    finR2 = r2;
+    finLocalPtr = GC.malloc(64);
+    atomicStore(finSawInFinalizer, 0);
+    atomicStore(finTotalRan, 0);
+
+    shared bool stop;
+    auto contender = new Thread({
+        r1.attach();
+        r2.attach();
+        while (!atomicLoad(stop))
+        {
+            r1.collect();
+            r2.collect();
+        }
+    });
+    contender.start();
+
+    makeRegionFinChecks(r1, 80);
+    scrubStack();
+    foreach (_; 0 .. 4)
+        r1.collect();
+
+    atomicStore(stop, true);
+    contender.join();
+
+    const ran = atomicLoad(finTotalRan);
+    assert(ran >= 50, "region finalizers did not run");
+    assert(atomicLoad(finSawInFinalizer) == ran, "GC.inFinalizer() returned false inside region finalizer");
+    assert(GC.sizeOf(finLocalPtr) >= 64, "GC.free(localPtr) inside region finalizer freed live private block");
+    finLocalPtr = null;
+
+    // Private finalizer calling GC.collect() must not trigger region collections.
+    auto r3 = Region.create();
+    r3.attach();
+    const colsBefore = r3.stats.collections;
+    makePrivateFinCollect(100);
+    scrubStack();
+    GC.collect(); // runs private collectHeap + 1 collectRegion(r3)
+    // Only the single outer collectRegion(r3) should have run, NOT 100 from inside destructors.
+    assert(r3.stats.collections == colsBefore + 1, "private finalizer triggered region collections");
+}
+
+unittest // #4: thread exit handoff to orphanList has no UAF window against concurrent collectRegion
+{
+    auto r = Region.create();
+    r.attach();
+    static __gshared Holder*[] handed;
+    handed = null;
+
+    shared bool stop;
+    auto collector = new Thread({
+        r.attach();
+        while (!atomicLoad(stop))
+        {
+            overwriteRegion(r, 32, 40);
+            r.collect();
+        }
+    });
+    collector.start();
+
+    foreach (i; 0 .. 40)
+    {
+        auto w = new Thread({
+            r.attach();
+            auto h = new Holder; // private heap of exiting worker
+            h.regionData = r.make!(int[])(32);
+            h.regionData[] = 0x12340000 + cast(int) i;
+            handed ~= h;
+            // Exit immediately while `collector` hammers `r.collect()`.
+        });
+        w.start();
+        w.join();
+    }
+
+    atomicStore(stop, true);
+    collector.join();
+
+    foreach (i, h; handed)
+        foreach (x; h.regionData)
+            assert(x == 0x12340000 + cast(int) i, "region block freed during worker exit window");
+    handed = null;
+}
+
+unittest // #5: concurrent attach/detach/enter/leave stress on r.members
+{
+    auto r = Region.create();
+    shared bool failed;
+
+    Thread[] workers;
+    foreach (_; 0 .. 6)
+    {
+        auto t = new Thread({
+            foreach (k; 0 .. 150)
+            {
+                r.attach();
+                {
+                    auto s = r.enter();
+                    auto a = new int[](8);
+                    a[0] = k;
+                }
+                if (!r.detach())
+                    atomicStore(failed, true);
+            }
+        });
+        t.start();
+        workers ~= t;
+    }
+    foreach (t; workers)
+        t.join();
+    assert(!atomicLoad(failed));
+    assert(r.stats.members == 0);
+}
+
+unittest // #8: OutOfMemoryError inside Region.malloc does not leak r.lock
+{
+    import core.exception : OutOfMemoryError;
+
+    auto r = Region.create();
+    r.attach();
+    bool oom = false;
+    void* res = null;
+    try
+        res = r.malloc(size_t.max / 2);
+    catch (OutOfMemoryError)
+        oom = true;
+    assert(oom || res is null);
+    // Lock must still be acquirable and region usable.
+    auto ok = r.malloc(64);
+    assert(ok !is null && r.owns(ok));
+    r.collect();
+    assert(r.detach());
+}
+
+unittest // #10: spawnMessaging called *outside* enterMessaging() allocates MessageBox in region
+{
+    import std.concurrency : receiveOnly, send, ownerTid;
+
+    static void pongWorker()
+    {
+        import std.concurrency : receiveOnly, ownerTid, send;
+        const n = receiveOnly!int();
+        ownerTid.send(n * 2);
+    }
+
+    // Notice: intentionally called OUTSIDE enterMessaging(), matching the doc comment.
+    auto tid = spawnMessaging(&pongWorker);
+    {
+        auto s = enterMessaging();
+        tid.send(21);
+        assert(receiveOnly!int() == 42);
+    }
+}
+
+unittest // #11 & #14: realloc private/non-member semantics, allocatedInCurrentThread, reserve in region
+{
+    auto r = Region.create();
+    r.attach();
+
+    // Private block realloc inside r.enter() stays private.
+    auto priv = cast(ubyte*) GC.malloc(48, GC.BlkAttr.NO_SCAN);
+    priv[0] = 55;
+    {
+        auto s = r.enter();
+        auto moved = cast(ubyte*) GC.realloc(priv, 10_000);
+        assert(moved !is null && moved[0] == 55);
+        assert(regionOf(moved) == 0, "realloc moved a private block into the redirected region");
+        GC.free(moved);
+    }
+
+    // Non-member realloc on a region block copies out safely instead of allocating into r.
+    auto regBuf = cast(ubyte*) r.malloc(64, GC.BlkAttr.NO_SCAN);
+    regBuf[0] = 88;
+    shared bool nonMemberOk;
+    auto outsider = new Thread({
+        assert(!r.isAttached);
+        auto copy = cast(ubyte*) GC.realloc(regBuf, 10_000);
+        if (copy !is null && copy[0] == 88 && regionOf(copy) == 0)
+            atomicStore(nonMemberOk, true);
+        GC.free(copy);
+    });
+    outsider.start();
+    outsider.join();
+    assert(atomicLoad(nonMemberOk), "non-member realloc on region block failed or allocated into region");
+
+    // #14: allocatedInCurrentThread counts region allocations, and reserve honors enter().
+    const allocBefore = GC.allocatedInCurrentThread();
+    auto p = r.malloc(4096);
+    assert(p !is null);
+    assert(GC.allocatedInCurrentThread() >= allocBefore + 4096,
+        "allocatedInCurrentThread did not count region allocation");
+
+    const mappedBefore = r.stats.mappedBytes;
+    {
+        auto s = r.enter();
+        const reserved = GC.reserve(2 * 1024 * 1024);
+        assert(reserved >= 2 * 1024 * 1024);
+    }
+    assert(r.stats.mappedBytes >= mappedBefore + 2 * 1024 * 1024,
+        "GC.reserve inside region.enter() did not reserve in the region");
+}
