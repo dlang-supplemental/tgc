@@ -23,8 +23,11 @@
  */
 module core.internal.gc.impl.tgc.pool;
 
+import core.atomic : atomicLoad, atomicStore, MemoryOrder;
+import core.checkedint : addu, mulu;
 import core.internal.gc.os : os_mem_map, os_mem_unmap;
 import core.stdc.string : memcpy, memmove, memset;
+static import core.memory;
 
 package(core.internal.gc.impl.tgc):
 
@@ -64,14 +67,46 @@ enum ubyte PG_FREE = 0xFF;
 enum ubyte PG_LARGE = 0xFE;
 enum ubyte PG_CONT = 0xFD;
 
-/// Attribute byte layout: low 6 bits mirror `BlkAttr` (FINALIZE .. STRUCTFINAL).
-enum ubyte A_ALLOC = 0x80;
-enum ubyte A_MASK = 0x3F;
+/// Attribute word layout: mirrors `BlkAttr` flags (including `ALIGNMENT_MASK`
+/// on DMD 2.114+) plus the high `A_ALLOC` occupancy bit.
+static if (__traits(hasMember, core.memory.GC.BlkAttr, "ALIGNMENT_MASK"))
+{
+    static if ((core.memory.GC.BlkAttr.ALIGNMENT_MASK & ~0x7FFFu) == 0)
+    {
+        alias AttrWord = ushort;
+        enum AttrWord A_ALLOC = 0x8000;
+        enum AttrWord A_MASK = cast(AttrWord)(0x3Fu | core.memory.GC.BlkAttr.ALIGNMENT_MASK);
+    }
+    else
+    {
+        alias AttrWord = uint;
+        enum AttrWord A_ALLOC = 0x8000_0000u;
+        enum AttrWord A_MASK = 0x3Fu | core.memory.GC.BlkAttr.ALIGNMENT_MASK;
+    }
+}
+else
+{
+    alias AttrWord = ubyte;
+    enum AttrWord A_ALLOC = 0x80;
+    enum AttrWord A_MASK = 0x3F;
+}
 
 pragma(inline, true)
-size_t roundUpPages(size_t n) nothrow @nogc pure
+bool roundUpPagesChecked(size_t n, out size_t res) nothrow @nogc pure
 {
-    return (n + PAGESIZE - 1) & ~(PAGESIZE - 1);
+    if (n > size_t.max - (PAGESIZE - 1))
+        return false;
+    res = (n + PAGESIZE - 1) & ~(PAGESIZE - 1);
+    return true;
+}
+
+pragma(inline, true)
+size_t roundUpPages(size_t n) nothrow @nogc
+{
+    size_t res = void;
+    if (!roundUpPagesChecked(n, res))
+        onOutOfMemoryError();
+    return res;
 }
 
 void* osAlloc(size_t n) nothrow @nogc
@@ -95,14 +130,30 @@ struct OsVec(T)
     size_t len;
     size_t cap;
 
-    void grow(size_t want) nothrow @nogc
+    bool tryGrow(size_t want) nothrow @nogc
     {
-        size_t ncap = cap ? cap * 2 : (PAGESIZE / T.sizeof > 0 ? PAGESIZE / T.sizeof : 1);
-        while (ncap < want)
+        size_t ncap = cap ? cap : (PAGESIZE / T.sizeof > 0 ? PAGESIZE / T.sizeof : 1);
+        if (cap)
+        {
+            if (ncap > size_t.max / 2)
+                return false;
             ncap *= 2;
-        auto bytes = roundUpPages(ncap * T.sizeof);
+        }
+        while (ncap < want)
+        {
+            if (ncap > size_t.max / 2)
+                return false;
+            ncap *= 2;
+        }
+        bool overflow;
+        const rawBytes = mulu(ncap, T.sizeof, overflow);
+        size_t bytes = void;
+        if (overflow || !roundUpPagesChecked(rawBytes, bytes))
+            return false;
         ncap = bytes / T.sizeof;
-        auto np = cast(T*) osAlloc(bytes);
+        auto np = cast(T*) os_mem_map(bytes);
+        if (np is null)
+            return false;
         if (ptr)
         {
             memcpy(np, ptr, len * T.sizeof);
@@ -110,6 +161,22 @@ struct OsVec(T)
         }
         ptr = np;
         cap = ncap;
+        return true;
+    }
+
+    void grow(size_t want) nothrow @nogc
+    {
+        if (!tryGrow(want))
+            onOutOfMemoryError();
+    }
+
+    pragma(inline, true)
+    bool tryPush(T v) nothrow @nogc
+    {
+        if (len == cap && !tryGrow(len + 1))
+            return false;
+        ptr[len++] = v;
+        return true;
     }
 
     pragma(inline, true)
@@ -160,7 +227,7 @@ struct Pool
     uint* info;        /// [npages] large head: run length; continuation: offset to head
     ubyte* listed;     /// [npages] small page is on its bin's partial list
     ubyte* hasFinal;   /// [npages] page may contain FINALIZE blocks
-    ubyte* attr;       /// [npages * 256] attribute byte per granule (block base only)
+    AttrWord* attr;    /// [npages * 256] attribute word per granule (block base only)
     size_t* mark;      /// [npages * 256 bits] mark bit per granule
     size_t freePages;
     size_t searchHint;
@@ -171,29 +238,46 @@ struct Pool
 
     static Pool* create(size_t npages, bool dedicated) nothrow @nogc
     {
+        bool overflow;
+        const poolBytes = mulu(npages, PAGESIZE, overflow);
+        if (overflow || npages == 0)
+            onOutOfMemoryError();
+
         size_t off = (Pool.sizeof + 15) & ~cast(size_t) 15;
-        const kindOff = off; off += npages;
+        const kindOff = off; off = addu(off, npages, overflow);
         off = (off + 3) & ~cast(size_t) 3;
-        const infoOff = off; off += npages * uint.sizeof;
-        const listedOff = off; off += npages;
-        const finalOff = off; off += npages;
-        const attrOff = off; off += npages * GRANS_PER_PAGE;
+        const infoBytes = mulu(npages, uint.sizeof, overflow);
+        const infoOff = off; off = addu(off, infoBytes, overflow);
+        const listedOff = off; off = addu(off, npages, overflow);
+        const finalOff = off; off = addu(off, npages, overflow);
+        off = (off + AttrWord.alignof - 1) & ~(AttrWord.alignof - 1);
+        const attrBytes = mulu(mulu(npages, GRANS_PER_PAGE, overflow), AttrWord.sizeof, overflow);
+        const attrOff = off; off = addu(off, attrBytes, overflow);
         off = (off + size_t.sizeof - 1) & ~(size_t.sizeof - 1);
-        const markOff = off; off += npages * GRANS_PER_PAGE / 8;
-        const metaBytes = roundUpPages(off);
+        const markBytes = mulu(npages, GRANS_PER_PAGE / 8, overflow);
+        const markOff = off; off = addu(off, markBytes, overflow);
+        size_t metaBytes = void;
+        if (overflow || !roundUpPagesChecked(off, metaBytes))
+            onOutOfMemoryError();
 
         auto meta = cast(ubyte*) osAlloc(metaBytes);
+        auto basePtr = os_mem_map(poolBytes);
+        if (basePtr is null)
+        {
+            osFree(meta, metaBytes);
+            onOutOfMemoryError();
+        }
         auto pool = cast(Pool*) meta;
         pool.metaBytes = metaBytes;
-        pool.poolBytes = npages * PAGESIZE;
-        pool.base = osAlloc(pool.poolBytes);
-        pool.top = pool.base + pool.poolBytes;
+        pool.poolBytes = poolBytes;
+        pool.base = basePtr;
+        pool.top = basePtr + poolBytes;
         pool.npages = npages;
         pool.kind = meta + kindOff;
         pool.info = cast(uint*)(meta + infoOff);
         pool.listed = meta + listedOff;
         pool.hasFinal = meta + finalOff;
-        pool.attr = meta + attrOff;
+        pool.attr = cast(AttrWord*)(meta + attrOff);
         pool.mark = cast(size_t*)(meta + markOff);
         memset(pool.kind, PG_FREE, npages);
         pool.freePages = npages;
@@ -304,6 +388,76 @@ struct Pool
         blkSize = cast(size_t) info[pg] * PAGESIZE;
         headPage = pg;
         return true;
+    }
+
+    /// Cross-thread safe version of `locate` for foreign private pools whose
+    /// owner may be concurrently allocating or releasing blocks. Uses acquire
+    /// loads and validates page-table invariants against publish/unpublish
+    /// ordering (`attr` set last on alloc, cleared first on release).
+    bool locateConcurrent(const void* p, out void* blkBase, out size_t blkSize, out size_t gran, out size_t headPage, out AttrWord outAttr) nothrow @nogc
+    {
+        const off = cast(size_t)(p - base);
+        const origPg = off >> PAGE_SHIFT;
+        if (origPg >= npages)
+            return false;
+        const k = atomicLoad!(MemoryOrder.acq)(*cast(shared(ubyte)*) &kind[origPg]);
+        if (k < NBINS)
+        {
+            const sh = binShift[k];
+            const boff = (off >> sh) << sh;
+            gran = boff >> GRAN_SHIFT;
+            const a = atomicLoad!(MemoryOrder.acq)(*cast(shared(AttrWord)*) &attr[gran]);
+            if (!(a & A_ALLOC))
+                return false;
+            // Re-verify page kind in case the page was swept and reused.
+            if (atomicLoad!(MemoryOrder.acq)(*cast(shared(ubyte)*) &kind[origPg]) != k)
+                return false;
+            blkBase = base + boff;
+            blkSize = cast(size_t) 1 << sh;
+            headPage = origPg;
+            outAttr = a;
+            return true;
+        }
+        if (k == PG_FREE)
+            return false;
+        size_t pg = origPg;
+        if (k == PG_CONT)
+        {
+            const delta = atomicLoad!(MemoryOrder.acq)(*cast(shared(uint)*) &info[origPg]);
+            if (delta == 0 || delta > origPg)
+                return false;
+            pg = origPg - delta;
+        }
+        if (atomicLoad!(MemoryOrder.acq)(*cast(shared(ubyte)*) &kind[pg]) != PG_LARGE)
+            return false;
+        gran = pg * GRANS_PER_PAGE;
+        const a = atomicLoad!(MemoryOrder.acq)(*cast(shared(AttrWord)*) &attr[gran]);
+        if (!(a & A_ALLOC))
+            return false;
+        const n = atomicLoad!(MemoryOrder.acq)(*cast(shared(uint)*) &info[pg]);
+        if (n == 0 || pg + n > npages || origPg >= pg + n)
+            return false;
+        // Confirm block stayed allocated while reading `info[pg]`.
+        const a2 = atomicLoad!(MemoryOrder.acq)(*cast(shared(AttrWord)*) &attr[gran]);
+        if (!(a2 & A_ALLOC))
+            return false;
+        blkBase = base + pg * PAGESIZE;
+        blkSize = cast(size_t) n * PAGESIZE;
+        headPage = pg;
+        outAttr = a2;
+        return true;
+    }
+
+    pragma(inline, true)
+    void storeAttr(size_t gran, AttrWord v) nothrow @nogc
+    {
+        atomicStore!(MemoryOrder.rel)(*cast(shared(AttrWord)*) &attr[gran], v);
+    }
+
+    pragma(inline, true)
+    AttrWord loadAttr(size_t gran) const nothrow @nogc
+    {
+        return atomicLoad!(MemoryOrder.acq)(*cast(shared(AttrWord)*) &attr[gran]);
     }
 }
 
