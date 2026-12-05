@@ -89,30 +89,44 @@ private alias callWithStackShell = externDFunc!("core.thread.osthread.callWithSt
 private alias rt_tlsgc_scan = externDFunc!("rt.tlsgc.scan",
     void function(void*, scope ScanDg) nothrow);
 
-/// Suspends one thread the way `thread_suspendAll` does (registers and
-/// stack top saved for scanning). Used for region collections only.
-private alias druntimeSuspend = externDFunc!("core.thread.osthread.suspend",
-    bool function(Thread) nothrow @nogc);
-/// Resumes a thread suspended by `druntimeSuspend`.
-private alias druntimeResume = externDFunc!("core.thread.osthread.resume",
-    void function(ThreadBase) nothrow @nogc);
-
-version (Darwin)
-    private enum bool suspendIsAsync = false;
-else version (Solaris)
-    private enum bool suspendIsAsync = false;
-else version (Posix)
+version (Windows)
 {
-    private enum bool suspendIsAsync = true;
-    import core.sys.posix.semaphore : sem_t, sem_wait;
-    import core.stdc.errno : errno, EINTR;
-    /// Posted by druntime's suspend signal handler once a thread is parked.
-    import core.demangle : mangle;
-    pragma(mangle, mangle!sem_t("core.thread.osthread.suspendCount"))
-    extern (C) extern __gshared sem_t druntimeSuspendCount;
+    // Windows uses a dedicated non-throwing suspend/context-capture path below
+    // instead of druntime's `core.thread.osthread.suspend`/`resume` (which
+    // throw `ThreadError` on transient `GetThreadContext` `ERROR_GEN_FAILURE`
+    // without resuming the thread, unwinding past `nothrow` lock cleanups).
+    import core.sys.windows.basetsd : HANDLE;
+    import core.sys.windows.winbase : GetModuleHandleA, GetProcAddress,
+        GetThreadContext, ResumeThread, SuspendThread, SwitchToThread;
+    import core.sys.windows.winnt : CONTEXT, CONTEXT_CONTROL, CONTEXT_INTEGER;
 }
 else
-    private enum bool suspendIsAsync = false;
+{
+    /// Suspends one thread the way `thread_suspendAll` does (registers and
+    /// stack top saved for scanning). Used for region collections only.
+    private alias druntimeSuspend = externDFunc!("core.thread.osthread.suspend",
+        bool function(Thread) nothrow @nogc);
+    /// Resumes a thread suspended by `druntimeSuspend`.
+    private alias druntimeResume = externDFunc!("core.thread.osthread.resume",
+        void function(ThreadBase) nothrow @nogc);
+
+    version (Darwin)
+        private enum bool suspendIsAsync = false;
+    else version (Solaris)
+        private enum bool suspendIsAsync = false;
+    else version (Posix)
+    {
+        private enum bool suspendIsAsync = true;
+        import core.sys.posix.semaphore : sem_t, sem_wait;
+        import core.stdc.errno : errno, EINTR;
+        /// Posted by druntime's suspend signal handler once a thread is parked.
+        import core.demangle : mangle;
+        pragma(mangle, mangle!sem_t("core.thread.osthread.suspendCount"))
+        extern (C) extern __gshared sem_t druntimeSuspendCount;
+    }
+    else
+        private enum bool suspendIsAsync = false;
+}
 
 // ---------------------------------------------------------------------------
 // druntime block-metadata compatibility (2.112 vs 2.114+ alignment-aware API)
@@ -180,8 +194,214 @@ private enum tbField(string name) = () {
     return r;
 }();
 
-static assert(tbField!"m_curr" >= 0 && tbField!"m_tlsrtdata" >= 0 && tbField!"m_main" >= 0,
+static assert(tbField!"m_curr" >= 0 && tbField!"m_tlsrtdata" >= 0
+    && tbField!"m_main" >= 0 && tbField!"m_lock" >= 0,
     "druntime ThreadBase layout changed; update tgc stack/TLS scanning");
+
+version (Windows)
+{
+    /// Index of a (possibly private) `Thread` field, for read-only handle access.
+    private enum threadField(string name) = () {
+        int r = -1;
+        static foreach (i; 0 .. Thread.tupleof.length)
+            static if (__traits(identifier, Thread.tupleof[i]) == name)
+                r = i;
+        return r;
+    }();
+
+    private struct WinThreadBasicInfo
+    {
+        int ExitStatus;
+        void** TebBaseAddress;
+        void* ProcessId;
+        void* ThreadId;
+        size_t AffinityMask;
+        int Priority;
+        int BasePriority;
+    }
+
+    private alias WinNtQueryInfoThreadFn = extern (Windows) int function(
+        HANDLE, uint, void*, uint, uint*) nothrow @nogc;
+
+    /// Pre-resolved `NtQueryInformationThread` pointer (never resolved via
+    /// `GetModuleHandleA`/`GetProcAddress` while another thread is suspended,
+    /// which could deadlock on the Windows loader lock).
+    private __gshared WinNtQueryInfoThreadFn winNtQueryInfoThread;
+
+    private void initWinSuspendSupport() nothrow @nogc
+    {
+        if (atomicLoad!(MemoryOrder.acq)(*cast(shared(WinNtQueryInfoThreadFn)*) &winNtQueryInfoThread) !is null)
+            return;
+        if (auto nthnd = GetModuleHandleA("NTDLL"))
+        {
+            auto fn = cast(WinNtQueryInfoThreadFn) GetProcAddress(nthnd, "NtQueryInformationThread");
+            if (fn !is null)
+                atomicStore!(MemoryOrder.rel)(*cast(shared(WinNtQueryInfoThreadFn)*) &winNtQueryInfoThread, fn);
+        }
+    }
+
+    private HANDLE threadWinHandle(ThreadBase tb) nothrow @nogc
+    {
+        static if (tbField!"m_tdescr" >= 0)
+            return tb.tupleof[tbField!"m_tdescr"].hndl;
+        else static if (threadField!"m_hndl" >= 0)
+            return (cast(Thread) cast(void*) tb).tupleof[threadField!"m_hndl"];
+        else
+            static assert(false, "druntime Windows Thread handle layout changed; update tgc");
+    }
+
+    /// Captured registers and stack bounds for one parked Windows member.
+    /// Kept in `Region.parkedWin` so `tgc` never mutates druntime `Thread`
+    /// fields (`m_reg`, `m_curr.tstack`, `m_curr.bstack`).
+    private struct WinParkedContext
+    {
+        ThreadBase thread;
+        HANDLE hndl;
+        void* tstack;
+        void* bstack;
+        bool hasActiveStack;
+        version (X86)
+            uint[8] regs;
+        else version (X86_64)
+            ulong[16] regs;
+        else version (AArch64)
+            ulong[33] regs;
+        else
+            static assert(false, "Architecture not supported.");
+    }
+
+    private enum WinSuspendResult : ubyte
+    {
+        suspended,   /// Thread is suspended and registers/stack were captured.
+        exited,      /// Thread is no longer running (not left suspended).
+        retryNeeded, /// Transient capture failure; thread was resumed if suspended.
+    }
+
+    /// Inline `SwitchToThread` retries for transient Windows `GetThreadContext`
+    /// failures (`ERROR_GEN_FAILURE` while the target is in `ZwCreateThreadEx`).
+    private enum uint winCtxMaxTries = 16;
+    /// Full backout-and-retry attempts (outside all locks) if inline retries fail.
+    private enum uint winParkMaxRetries = 32;
+
+    private void winResumeOne(HANDLE hndl) nothrow @nogc
+    {
+        if (hndl !is null && hndl != cast(HANDLE) -1)
+            ResumeThread(hndl);
+    }
+
+    /// Non-throwing Windows thread suspend + context capture. Never leaves
+    /// `tb` suspended on failure (`exited` / `retryNeeded`), never throws
+    /// `ThreadError`, and never calls loader-lock APIs while `tb` is paused.
+    private WinSuspendResult winSuspendOne(ThreadBase tb, out WinParkedContext dst) nothrow @nogc
+    {
+        dst = WinParkedContext.init;
+        if (tb is null || !tb.isRunning)
+            return WinSuspendResult.exited;
+        if (tb is ThreadBase.getThis())
+            return WinSuspendResult.retryNeeded;
+
+        auto hndl = threadWinHandle(tb);
+        if (hndl is null || hndl == cast(HANDLE) -1)
+            return tb.isRunning ? WinSuspendResult.retryNeeded : WinSuspendResult.exited;
+
+        if (SuspendThread(hndl) == 0xFFFFFFFFu)
+            return tb.isRunning ? WinSuspendResult.retryNeeded : WinSuspendResult.exited;
+
+        // `SuspendThread` succeeded; every non-`suspended` exit MUST resume `hndl`.
+        // Guarantee 16-byte alignment for `CONTEXT` on x64/ARM64 regardless of
+        // compiler stack-frame alignment.
+        ubyte[CONTEXT.sizeof + 15] ctxBuf = void;
+        auto ctx = cast(CONTEXT*) ((cast(size_t) ctxBuf.ptr + 15) & ~cast(size_t) 15);
+
+        bool gotCtx = false;
+        foreach (attempt; 0 .. winCtxMaxTries)
+        {
+            ctx.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
+            if (GetThreadContext(hndl, ctx) != 0)
+            {
+                gotCtx = true;
+                break;
+            }
+            if (!tb.isRunning)
+                break;
+            if (attempt + 1 < winCtxMaxTries)
+                SwitchToThread();
+        }
+
+        if (!gotCtx)
+        {
+            winResumeOne(hndl);
+            return tb.isRunning ? WinSuspendResult.retryNeeded : WinSuspendResult.exited;
+        }
+
+        dst.thread = tb;
+        dst.hndl = hndl;
+
+        void* sp = null;
+        version (X86)
+        {
+            sp = cast(void*) ctx.Esp;
+            dst.regs[0] = ctx.Eax;
+            dst.regs[1] = ctx.Ebx;
+            dst.regs[2] = ctx.Ecx;
+            dst.regs[3] = ctx.Edx;
+            dst.regs[4] = ctx.Edi;
+            dst.regs[5] = ctx.Esi;
+            dst.regs[6] = ctx.Ebp;
+            dst.regs[7] = ctx.Esp;
+        }
+        else version (X86_64)
+        {
+            sp = cast(void*) ctx.Rsp;
+            dst.regs[0] = ctx.Rax;
+            dst.regs[1] = ctx.Rbx;
+            dst.regs[2] = ctx.Rcx;
+            dst.regs[3] = ctx.Rdx;
+            dst.regs[4] = ctx.Rdi;
+            dst.regs[5] = ctx.Rsi;
+            dst.regs[6] = ctx.Rbp;
+            dst.regs[7] = ctx.Rsp;
+            dst.regs[8] = ctx.R8;
+            dst.regs[9] = ctx.R9;
+            dst.regs[10] = ctx.R10;
+            dst.regs[11] = ctx.R11;
+            dst.regs[12] = ctx.R12;
+            dst.regs[13] = ctx.R13;
+            dst.regs[14] = ctx.R14;
+            dst.regs[15] = ctx.R15;
+        }
+        else version (AArch64)
+        {
+            sp = cast(void*) ctx.Sp;
+            foreach (i; 0 .. 31)
+                dst.regs[i] = ctx.X[i];
+            dst.regs[31] = ctx.Sp;
+            dst.regs[32] = ctx.Pc;
+        }
+        else
+            static assert(false, "Architecture not supported.");
+
+        const locked = atomicLoad!(MemoryOrder.acq)(*cast(shared(bool)*) &tb.tupleof[tbField!"m_lock"]);
+        if (!locked)
+        {
+            dst.hasActiveStack = true;
+            dst.tstack = sp;
+            void* sb = null;
+            if (auto fn = atomicLoad!(MemoryOrder.acq)(*cast(shared(WinNtQueryInfoThreadFn)*) &winNtQueryInfoThread))
+            {
+                WinThreadBasicInfo tbi;
+                if (fn(hndl, 0, &tbi, cast(uint) tbi.sizeof, null) == 0 && tbi.TebBaseAddress !is null)
+                    sb = tbi.TebBaseAddress[1];
+            }
+            if (sb is null || (sp !is null && sb < sp))
+                if (auto curr = tb.tupleof[tbField!"m_curr"])
+                    sb = curr.bstack;
+            dst.bstack = sb;
+        }
+
+        return WinSuspendResult.suspended;
+    }
+}
 
 /// Minimum bytes allocated between automatic collections of one heap.
 private enum size_t minCollectThreshold = 4 * 1024 * 1024;
@@ -378,6 +598,8 @@ private ThreadHeap* currentHeap() nothrow @nogc
 // register GC in C constructor
 private pragma(crt_constructor) void gc_tgc_ctor()
 {
+    version (Windows)
+        initWinSuspendSupport();
     globalIndexStorage = cast(PoolIndex*) osAlloc(roundUpPages(PoolIndex.sizeof));
     _d_register_tgc_gc();
 }
@@ -579,6 +801,8 @@ private struct Region
     OwnerLock lock;
     OsVec!RegionMember members;
     OsVec!ThreadBase parked;   /// scratch: members parked by a collection
+    version (Windows)
+        OsVec!WinParkedContext parkedWin; /// scratch: captured Windows contexts
     long lastPauseNs;
     long maxPauseNs;
     /// Monotonic tick deadline before which the next collection of this region
@@ -1467,6 +1691,8 @@ class ThreadGC : GC
             && atomicLoad!(MemoryOrder.raw)(*cast(shared(size_t)*) &r.heap.allocSinceCollect)
                 < atomicLoad!(MemoryOrder.raw)(*cast(shared(size_t)*) &r.heap.threshold))
             return;
+        version (Windows)
+            initWinSuspendSupport();
         auto self = ThreadBase.getThis();
 
         // Wait out any active region cooldown before contending on locks.
@@ -1474,22 +1700,44 @@ class ThreadGC : GC
         if (preUntil > 0)
             paceWaitUntil(preUntil);
 
+        version (Windows)
+            uint parkRetries = 0;
+
+        auto rh = r.heap;
+        MonoTime t0;
+        long pauseNs = 0;
+        size_t parkedOthers = 0;
         bool collectLockHeld = false;
+        bool regionLockHeld = false;
+        bool collectingSet = false;
+
+        scope (exit)
+        {
+            if (collectingSet)
+                rh.collecting = false;
+            if (regionLockHeld)
+                r.lock.unlock();
+            if (collectLockHeld)
+                regionCollectLock.unlock();
+        }
+
+        // Acquire locks in canonical order (`regionCollectLock -> r.lock ->
+        // slock -> rootsLock.rlock -> orphanLock -> m.heap.structLock`),
+        // honour cooldowns outside all locks, and park+mark all other members.
+        // On Windows, if a member's thread context still cannot be captured
+        // after inline retries, back out completely (resume every suspended
+        // member, release all locks) and retry — never sweep while an
+        // unscanned running member is live.
         for (;;)
         {
             regionCollectLock.lock();
             collectLockHeld = true;
             r.lock.lock();
+            regionLockHeld = true;
 
-            auto rhCheck = r.heap;
-            if ((onlyIfThreshold && rhCheck.allocSinceCollect < rhCheck.threshold)
-                || rhCheck.collecting || rhCheck.inFinalizer)
-            {
-                r.lock.unlock();
-                collectLockHeld = false;
-                regionCollectLock.unlock();
+            if ((onlyIfThreshold && rh.allocSinceCollect < rh.threshold)
+                || rh.collecting || rh.inFinalizer)
                 return;
-            }
 
             // Re-check under r.lock against racing collectors and overlapping
             // regions that just parked one of our members.
@@ -1506,173 +1754,254 @@ class ThreadGC : GC
             }
             if (needUntil > 0 && needUntil > MonoTime.currTime.ticks)
             {
+                regionLockHeld = false;
                 r.lock.unlock();
                 collectLockHeld = false;
                 regionCollectLock.unlock();
                 paceWaitUntil(needUntil);
                 continue;
             }
-            break;
-        }
-        scope (exit)
-            if (collectLockHeld)
-                regionCollectLock.unlock();
-        scope (exit) r.lock.unlock();
 
-        const t0 = MonoTime.currTime;
-        auto rh = r.heap;
-
-        rh.collecting = true;
-        scope (exit) rh.collecting = false;
-        rh.markOverflow = false;
-        foreach (ref c; rh.cur)
-            c = BinCursor.init;
-        foreach (ref l; rh.partial)
-            l.len = 0;
-        foreach (pi; 0 .. rh.index.pools.len)
-            rh.index.pools.ptr[pi].clearMarks();
-
-        long pauseNs = 0;
-        size_t parkedOthers = 0;
-        {
-            // Lock barriers, taken before anyone is suspended so that no member
-            // is parked while holding a lock this collection needs: the thread
-            // list, global roots, the orphan list, and every member's pool index.
-            auto slock = threadListLock();
-            slock.lock_nothrow();
-            scope (exit) slock.unlock_nothrow();
-
-            rootsLock.rlock();
-            scope (exit) rootsLock.runlock();
-
-            orphanLock.lock();
-            scope (exit) orphanLock.unlock();
-
-            r.parked.len = 0;
-            bool selfMember = false;
-            foreach (i; 0 .. r.members.len)
+            // Pre-reserve scratch buffers BEFORE taking slock/rootsLock/orphanLock
+            // so OOM can never throw while lock barriers or suspends are active.
+            if (r.parked.cap < r.members.len && !r.parked.tryGrow(r.members.len))
+                return;
+            version (Windows)
             {
-                auto m = r.members.ptr[i];
-                if (m.thread is self)
-                {
-                    selfMember = true;
-                    continue;
-                }
-                if (!threadListed(m.thread) || !m.thread.isRunning)
-                    continue;
-                r.parked.push(m.thread);
+                if (r.parkedWin.cap < r.members.len && !r.parkedWin.tryGrow(r.members.len))
+                    return;
             }
 
-            size_t lockedStructs = 0;
-            scope (exit)
+            t0 = MonoTime.currTime;
+            rh.collecting = true;
+            collectingSet = true;
+            rh.markOverflow = false;
+            foreach (pi; 0 .. rh.index.pools.len)
+                rh.index.pools.ptr[pi].clearMarks();
+
+            pauseNs = 0;
+            parkedOthers = 0;
+            bool parkRetryNeeded = false;
             {
-                foreach (i; 0 .. lockedStructs)
+                // Lock barriers, taken before anyone is suspended so that no member
+                // is parked while holding a lock this collection needs: the thread
+                // list, global roots, the orphan list, and every member's pool index.
+                auto slock = threadListLock();
+                slock.lock_nothrow();
+                scope (exit) slock.unlock_nothrow();
+
+                rootsLock.rlock();
+                scope (exit) rootsLock.runlock();
+
+                orphanLock.lock();
+                scope (exit) orphanLock.unlock();
+
+                r.parked.len = 0;
+                bool selfMember = false;
+                foreach (i; 0 .. r.members.len)
+                {
+                    auto m = r.members.ptr[i];
+                    if (m.thread is self)
+                    {
+                        selfMember = true;
+                        continue;
+                    }
+                    if (!threadListed(m.thread) || !m.thread.isRunning)
+                        continue;
+                    r.parked.ptr[r.parked.len++] = m.thread;
+                }
+
+                size_t lockedStructs = 0;
+                scope (exit)
+                {
+                    foreach (i; 0 .. lockedStructs)
+                        if (r.members.ptr[i].thread !is self)
+                            r.members.ptr[i].heap.structLock.unlock();
+                }
+                foreach (i; 0 .. r.members.len)
+                {
                     if (r.members.ptr[i].thread !is self)
-                        r.members.ptr[i].heap.structLock.unlock();
-            }
-            foreach (i; 0 .. r.members.len)
-            {
-                if (r.members.ptr[i].thread !is self)
-                    r.members.ptr[i].heap.structLock.lock();
-                lockedStructs = i + 1;
-            }
-
-            const tPark = MonoTime.currTime;
-            size_t signalled = 0;
-            size_t suspendedCount = 0;
-            scope (exit)
-            {
-                foreach (i; 0 .. suspendedCount)
-                    if (auto t = r.parked.ptr[i])
-                        druntimeResume(t);
-            }
-            foreach (i; 0 .. r.parked.len)
-            {
-                if (druntimeSuspend(cast(Thread) cast(void*) r.parked.ptr[i]))
-                {
-                    signalled++;
-                    parkedOthers++;
+                        r.members.ptr[i].heap.structLock.lock();
+                    lockedStructs = i + 1;
                 }
-                else
-                    r.parked.ptr[i] = null; // exited meanwhile
-                suspendedCount = i + 1;
-            }
-            static if (suspendIsAsync)
-            {
-                for (; signalled; --signalled)
-                    while (sem_wait(&druntimeSuspendCount) != 0)
-                        if (errno != EINTR)
+
+                const tPark = MonoTime.currTime;
+                version (Windows)
+                {
+                    r.parkedWin.len = 0;
+                    scope (exit)
+                    {
+                        foreach (i; 0 .. r.parkedWin.len)
+                        {
+                            winResumeOne(r.parkedWin.ptr[i].hndl);
+                            r.parkedWin.ptr[i].regs[] = 0;
+                        }
+                        r.parkedWin.len = 0;
+                    }
+                    foreach (i; 0 .. r.parked.len)
+                    {
+                        WinParkedContext wctx = void;
+                        final switch (winSuspendOne(r.parked.ptr[i], wctx))
+                        {
+                            case WinSuspendResult.suspended:
+                                r.parkedWin.ptr[r.parkedWin.len++] = wctx;
+                                parkedOthers++;
+                                break;
+                            case WinSuspendResult.exited:
+                                r.parked.ptr[i] = null; // exited meanwhile
+                                break;
+                            case WinSuspendResult.retryNeeded:
+                                parkRetryNeeded = true;
+                                break;
+                        }
+                        if (parkRetryNeeded)
                             break;
-            }
-
-            // Release structLocks now that every listed running member is parked.
-            const toUnlock = lockedStructs;
-            lockedStructs = 0;
-            foreach (i; 0 .. toUnlock)
-                if (r.members.ptr[i].thread !is self)
-                    r.members.ptr[i].heap.structLock.unlock();
-
-            // Mark. Region blocks are traced; private blocks are not traced
-            // but every member's (and orphan's) allocated blocks are scanned.
-            if (selfMember)
-            {
-                callWithStackShell((void* sp) nothrow {
-                    auto ctx = self.tupleof[tbField!"m_curr"];
-                    if (ctx !is null)
-                    {
-                        scanRange(rh, sp, ctx.bstack);
-                        for (auto w = ctx.within; w !is null; w = w.within)
-                            if (w.tstack && w.bstack)
-                                scanRange(rh, w.tstack, w.bstack);
                     }
-                    drain(rh);
-                });
-                if (auto tlsData = self.tupleof[tbField!"m_tlsrtdata"])
-                    rt_tlsgc_scan(tlsData, (void* b, void* e) nothrow { scanRange(rh, b, e); });
-                if (auto own = tlsHeap)
-                    scanHeapContents(own, rh);
-            }
-            foreach (i; 0 .. r.parked.len)
-                if (auto t = r.parked.ptr[i])
-                    scanParkedThread(t, rh);
-            foreach (i; 0 .. r.members.len)
-            {
-                auto m = r.members.ptr[i];
-                if (m.thread is self)
-                    continue;
-                bool wasParked = false;
-                foreach (j; 0 .. r.parked.len)
-                    if (r.parked.ptr[j] is m.thread)
-                    {
-                        wasParked = true;
-                        break;
-                    }
-                if (wasParked)
-                    scanHeapContents(m.heap, rh);
+                }
                 else
                 {
-                    // Member was not parked (e.g. detached via thread_detachThis
-                    // or exiting): guard pool index access with structLock.
-                    m.heap.structLock.lock();
-                    scope (exit) m.heap.structLock.unlock();
-                    scanHeapContents(m.heap, rh);
+                    size_t signalled = 0;
+                    size_t suspendedCount = 0;
+                    scope (exit)
+                    {
+                        foreach (i; 0 .. suspendedCount)
+                            if (auto t = r.parked.ptr[i])
+                                druntimeResume(t);
+                    }
+                    foreach (i; 0 .. r.parked.len)
+                    {
+                        if (druntimeSuspend(cast(Thread) cast(void*) r.parked.ptr[i]))
+                        {
+                            signalled++;
+                            parkedOthers++;
+                        }
+                        else
+                            r.parked.ptr[i] = null; // exited meanwhile
+                        suspendedCount = i + 1;
+                    }
+                    static if (suspendIsAsync)
+                    {
+                        for (; signalled; --signalled)
+                            while (sem_wait(&druntimeSuspendCount) != 0)
+                                if (errno != EINTR)
+                                    break;
+                    }
+                }
+
+                if (!parkRetryNeeded)
+                {
+                    // Release structLocks now that every listed running member is parked.
+                    const toUnlock = lockedStructs;
+                    lockedStructs = 0;
+                    foreach (i; 0 .. toUnlock)
+                        if (r.members.ptr[i].thread !is self)
+                            r.members.ptr[i].heap.structLock.unlock();
+
+                    // Mark. Region blocks are traced; private blocks are not traced
+                    // but every member's (and orphan's) allocated blocks are scanned.
+                    if (selfMember)
+                    {
+                        callWithStackShell((void* sp) nothrow {
+                            auto ctx = self.tupleof[tbField!"m_curr"];
+                            if (ctx !is null)
+                            {
+                                scanRange(rh, sp, ctx.bstack);
+                                for (auto w = ctx.within; w !is null; w = w.within)
+                                    if (w.tstack && w.bstack)
+                                        scanRange(rh, w.tstack, w.bstack);
+                            }
+                            drain(rh);
+                        });
+                        if (auto tlsData = self.tupleof[tbField!"m_tlsrtdata"])
+                            rt_tlsgc_scan(tlsData, (void* b, void* e) nothrow { scanRange(rh, b, e); });
+                        if (auto own = tlsHeap)
+                            scanHeapContents(own, rh);
+                    }
+                    version (Windows)
+                    {
+                        foreach (i; 0 .. r.parkedWin.len)
+                            scanParkedWinThread(r.parkedWin.ptr[i], rh);
+                    }
+                    else
+                    {
+                        foreach (i; 0 .. r.parked.len)
+                            if (auto t = r.parked.ptr[i])
+                                scanParkedThread(t, rh);
+                    }
+                    foreach (i; 0 .. r.members.len)
+                    {
+                        auto m = r.members.ptr[i];
+                        if (m.thread is self)
+                            continue;
+                        bool wasParked = false;
+                        foreach (j; 0 .. r.parked.len)
+                            if (r.parked.ptr[j] is m.thread)
+                            {
+                                wasParked = true;
+                                break;
+                            }
+                        if (wasParked)
+                            scanHeapContents(m.heap, rh);
+                        else
+                        {
+                            // Member was not parked (e.g. detached via thread_detachThis
+                            // or exiting): guard pool index access with structLock.
+                            m.heap.structLock.lock();
+                            scope (exit) m.heap.structLock.unlock();
+                            scanHeapContents(m.heap, rh);
+                        }
+                    }
+                    for (auto o = orphanList; o !is null; o = o.nextOrphan)
+                        scanHeapContents(o, rh);
+                    scanSuspendedFibersInto(rh, r.parked.ptr[0 .. r.parked.len]);
+                    foreach (ref rt; roots)
+                        markCandidate(rh, rt.proot);
+                    foreach (ref rg; ranges)
+                        scanRange(rh, rg.pbot, rg.ptop);
+                    drain(rh);
+
+                    version (Windows)
+                    {
+                        const toResume = r.parkedWin.len;
+                        r.parkedWin.len = 0;
+                        foreach (i; 0 .. toResume)
+                        {
+                            winResumeOne(r.parkedWin.ptr[i].hndl);
+                            r.parkedWin.ptr[i].regs[] = 0;
+                        }
+                    }
+                    else
+                    {
+                        const toResume = suspendedCount;
+                        suspendedCount = 0;
+                        foreach (i; 0 .. toResume)
+                            if (auto t = r.parked.ptr[i])
+                                druntimeResume(t);
+                    }
+                    pauseNs = (MonoTime.currTime - tPark).total!"nsecs";
                 }
             }
-            for (auto o = orphanList; o !is null; o = o.nextOrphan)
-                scanHeapContents(o, rh);
-            scanSuspendedFibersInto(rh, r.parked.ptr[0 .. r.parked.len]);
-            foreach (ref rt; roots)
-                markCandidate(rh, rt.proot);
-            foreach (ref rg; ranges)
-                scanRange(rh, rg.pbot, rg.ptop);
-            drain(rh);
 
-            const toResume = suspendedCount;
-            suspendedCount = 0;
-            foreach (i; 0 .. toResume)
-                if (auto t = r.parked.ptr[i])
-                    druntimeResume(t);
-            pauseNs = (MonoTime.currTime - tPark).total!"nsecs";
+            version (Windows)
+            {
+                if (parkRetryNeeded)
+                {
+                    collectingSet = false;
+                    rh.collecting = false;
+                    regionLockHeld = false;
+                    r.lock.unlock();
+                    collectLockHeld = false;
+                    regionCollectLock.unlock();
+                    if (++parkRetries >= winParkMaxRetries)
+                        return; // Back out cleanly without sweeping.
+                    if (parkRetries <= 4)
+                        Thread.yield();
+                    else
+                        Thread.sleep(dur!"msecs"(1));
+                    continue;
+                }
+            }
+            break;
         }
 
         // Record per-member recovery deadline BEFORE releasing regionCollectLock
@@ -1697,6 +2026,13 @@ class ThreadGC : GC
 
         collectLockHeld = false;
         regionCollectLock.unlock();
+
+        // Clear allocator cursors/partial lists only once park+mark has
+        // succeeded and we are committed to running `sweep(rh)`.
+        foreach (ref c; rh.cur)
+            c = BinCursor.init;
+        foreach (ref l; rh.partial)
+            l.len = 0;
 
         // Sweep with members running again. The region lock stays held, so
         // nothing allocates into the region until the sweep is done.
@@ -1729,17 +2065,47 @@ class ThreadGC : GC
         recordCollection((MonoTime.currTime - t0).total!"nsecs", pauseNs);
     }
 
-    /// Registers, stacks (current context chain) and TLS of a parked thread.
-    static void scanParkedThread(ThreadBase t, ThreadHeap* dst) nothrow
+    version (Windows)
     {
-        for (auto c = t.tupleof[tbField!"m_curr"]; c !is null; c = c.within)
-            if (c.tstack && c.bstack)
-                scanRange(dst, c.tstack, c.bstack);
-        if (auto regs = t.savedRegisters())
-            scanRange(dst, regs.ptr, regs.ptr + regs.length);
-        if (auto tlsData = t.tupleof[tbField!"m_tlsrtdata"])
-            rt_tlsgc_scan(tlsData, (void* b, void* e) nothrow { scanRange(dst, b, e); });
-        drain(dst);
+        /// Registers, stacks (current context chain) and TLS of a parked Windows thread.
+        static void scanParkedWinThread(ref WinParkedContext p, ThreadHeap* dst) nothrow
+        {
+            auto curr = p.thread.tupleof[tbField!"m_curr"];
+            if (p.hasActiveStack)
+            {
+                if (p.tstack && p.bstack)
+                    scanRange(dst, p.tstack, p.bstack);
+                if (curr !is null)
+                    for (auto w = curr.within; w !is null; w = w.within)
+                        if (w.tstack && w.bstack)
+                            scanRange(dst, w.tstack, w.bstack);
+            }
+            else if (curr !is null)
+            {
+                for (auto c = curr; c !is null; c = c.within)
+                    if (c.tstack && c.bstack)
+                        scanRange(dst, c.tstack, c.bstack);
+            }
+            scanRange(dst, cast(void*) p.regs.ptr, cast(void*) (p.regs.ptr + p.regs.length));
+            if (auto tlsData = p.thread.tupleof[tbField!"m_tlsrtdata"])
+                rt_tlsgc_scan(tlsData, (void* b, void* e) nothrow { scanRange(dst, b, e); });
+            drain(dst);
+        }
+    }
+    else
+    {
+        /// Registers, stacks (current context chain) and TLS of a parked thread.
+        static void scanParkedThread(ThreadBase t, ThreadHeap* dst) nothrow
+        {
+            for (auto c = t.tupleof[tbField!"m_curr"]; c !is null; c = c.within)
+                if (c.tstack && c.bstack)
+                    scanRange(dst, c.tstack, c.bstack);
+            if (auto regs = t.savedRegisters())
+                scanRange(dst, regs.ptr, regs.ptr + regs.length);
+            if (auto tlsData = t.tupleof[tbField!"m_tlsrtdata"])
+                rt_tlsgc_scan(tlsData, (void* b, void* e) nothrow { scanRange(dst, b, e); });
+            drain(dst);
+        }
     }
 
     /// Scan every allocated, scannable block of `src` for pointers into
