@@ -538,8 +538,10 @@ unittest // #4: thread exit handoff to orphanList has no UAF window against conc
 {
     auto r = Region.create();
     r.attach();
-    static __gshared Holder*[] handed;
-    handed = null;
+    scope (exit) r.detach();
+    static __gshared Holder*[40] handed;
+    handed[] = null;
+    scope (exit) handed[] = null;
 
     shared bool stop;
     auto collector = new Thread({
@@ -552,14 +554,14 @@ unittest // #4: thread exit handoff to orphanList has no UAF window against conc
     });
     collector.start();
 
-    foreach (i; 0 .. 40)
+    foreach (i; 0 .. handed.length)
     {
         auto w = new Thread({
             r.attach();
             auto h = new Holder; // private heap of exiting worker
             h.regionData = r.make!(int[])(32);
             h.regionData[] = 0x12340000 + cast(int) i;
-            handed ~= h;
+            handed[i] = h;
             // Exit immediately while `collector` hammers `r.collect()`.
         });
         w.start();
@@ -570,9 +572,108 @@ unittest // #4: thread exit handoff to orphanList has no UAF window against conc
     collector.join();
 
     foreach (i, h; handed)
+    {
+        assert(h !is null);
         foreach (x; h.regionData)
             assert(x == 0x12340000 + cast(int) i, "region block freed during worker exit window");
-    handed = null;
+    }
+}
+
+unittest // #4 fairness: heavy private heap member is not starved by a tight region collector loop
+{
+    auto r = Region.create();
+    r.attach();
+
+    // Populate main's private heap with 32 MiB of scannable blocks so each
+    // region collection pauses main for multiple milliseconds.
+    enum size_t targetBytes = 32 * 1024 * 1024;
+    enum size_t chunkBytes = 32 * 1024;
+    enum size_t numChunks = targetBytes / chunkBytes;
+    enum size_t wordsPerChunk = chunkBytes / (void*).sizeof;
+    auto ballast = new void*[][](numChunks);
+    foreach (i; 0 .. numChunks)
+        ballast[i] = new void*[](wordsPerChunk);
+
+    shared bool ready;
+    shared bool stop;
+    shared size_t collectorRounds;
+    bool collectorJoined = false;
+    auto collector = new Thread({
+        r.attach();
+        atomicStore(ready, true);
+        while (!atomicLoad(stop))
+        {
+            overwriteRegion(r, 32, 40);
+            r.collect();
+            atomicOp!"+="(collectorRounds, 1);
+        }
+    });
+    collector.start();
+    scope (exit)
+    {
+        if (!collectorJoined)
+        {
+            atomicStore(stop, true);
+            collector.join();
+            collectorJoined = true;
+        }
+        r.detach();
+        ballast = null;
+        GC.collect();
+        GC.minimize();
+    }
+    assert(waitFor(() => atomicLoad(ready)));
+
+    const t0 = MonoTime.currTime;
+    size_t privateCols = 0;
+    size_t workersDone = 0;
+    while (privateCols < 4 || workersDone < 8 || atomicLoad(collectorRounds) < 5)
+    {
+        if (MonoTime.currTime - t0 > 5.seconds)
+            break;
+        // Private allocation churn + collection (exercises Pool.clearMarks / sweep
+        // on main's 32 MiB heap while collector concurrently hammers r.collect()).
+        if (privateCols < 4)
+        {
+            auto tmp = new void*[](1024);
+            tmp[0] = null;
+            GC.collect();
+            privateCols++;
+        }
+
+        // Short-lived attached workers exercising r.attach / r.make / exit under load.
+        if (workersDone < 8)
+        {
+            foreach (_; 0 .. 2)
+            {
+                auto w = new Thread({
+                    r.attach();
+                    auto a = r.make!(int[])(32);
+                    a[0] = 1;
+                });
+                w.start();
+                w.join();
+                workersDone++;
+            }
+        }
+        else if (privateCols >= 4 && atomicLoad(collectorRounds) < 5)
+        {
+            Thread.sleep(5.msecs);
+        }
+    }
+    const elapsed = MonoTime.currTime - t0;
+
+    atomicStore(stop, true);
+    collector.join();
+    collectorJoined = true;
+
+    assert(ballast.length == numChunks && ballast[0].length == wordsPerChunk);
+    assert(privateCols >= 4 && workersDone >= 8,
+        "main thread was starved by region collector");
+    assert(atomicLoad(collectorRounds) >= 5 && r.stats.collections >= 5,
+        "region collector made insufficient progress");
+    assert(elapsed < 5.seconds,
+        "region collector fairness test exceeded 5s bound");
 }
 
 unittest // #5: concurrent attach/detach/enter/leave stress on r.members
