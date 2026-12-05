@@ -793,3 +793,90 @@ unittest // #11 & #14: realloc private/non-member semantics, allocatedInCurrentT
     assert(r.stats.mappedBytes >= mappedBefore + 2 * 1024 * 1024,
         "GC.reserve inside region.enter() did not reserve in the region");
 }
+
+__gshared Region ctxFiberRegion;
+__gshared Throwable ctxFiberFailure;
+__gshared size_t ctxFiberYields;
+
+void ctxFiberBody()
+{
+    try
+    {
+        // Region-only array held exclusively on this fiber's stack (not in a
+        // closure, main stack, or global). Must survive collectRegion even when
+        // the member thread is parked mid-pushContext or mid-popContext.
+        auto data = ctxFiberRegion.make!(int[])(64);
+        foreach (k, ref x; data)
+            x = 0x24680000 + cast(int) k;
+        const n = ctxFiberYields;
+        foreach (_; 0 .. n)
+        {
+            Fiber.yield();
+            foreach (k, x; data)
+                if (x != 0x24680000 + cast(int) k)
+                    assert(false, "region block on fiber stack freed during pushContext/popContext");
+        }
+    }
+    catch (Throwable e)
+        ctxFiberFailure = e;
+}
+
+unittest // #9: collectRegion keeps fiber-stack region roots alive across pushContext/popContext
+{
+    auto r = Region.create();
+    r.attach();
+    scope (exit) r.detach();
+
+    ctxFiberRegion = r;
+    ctxFiberFailure = null;
+    ctxFiberYields = 8000;
+    scope (exit)
+    {
+        ctxFiberRegion = Region.init;
+        ctxFiberFailure = null;
+    }
+
+    shared bool ready;
+    shared bool stop;
+    shared size_t regionCols;
+    bool collectorJoined = false;
+    auto collector = new Thread({
+        r.attach();
+        atomicStore(ready, true);
+        while (!atomicLoad(stop))
+        {
+            overwriteRegion(r, 64, 60);
+            r.collect();
+            atomicOp!"+="(regionCols, 1);
+        }
+    });
+    collector.start();
+    scope (exit)
+    {
+        if (!collectorJoined)
+        {
+            atomicStore(stop, true);
+            collector.join();
+            collectorJoined = true;
+        }
+    }
+    assert(waitFor(() => atomicLoad(ready)));
+
+    auto f = new Fiber(&ctxFiberBody);
+    const deadline = MonoTime.currTime + 5.seconds;
+    while (f.state != Fiber.State.TERM)
+        f.call();
+    while (atomicLoad(regionCols) < 10 && ctxFiberFailure is null && MonoTime.currTime < deadline)
+    {
+        f.reset();
+        while (f.state != Fiber.State.TERM)
+            f.call();
+    }
+
+    atomicStore(stop, true);
+    collector.join();
+    collectorJoined = true;
+
+    assert(ctxFiberFailure is null, ctxFiberFailure ? ctxFiberFailure.msg : "");
+    assert(atomicLoad(regionCols) >= 10, "region collector made insufficient progress");
+}

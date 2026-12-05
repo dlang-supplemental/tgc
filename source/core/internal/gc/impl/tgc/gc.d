@@ -1660,7 +1660,7 @@ class ThreadGC : GC
             }
             for (auto o = orphanList; o !is null; o = o.nextOrphan)
                 scanHeapContents(o, rh);
-            scanSuspendedFibersInto(rh);
+            scanSuspendedFibersInto(rh, r.parked.ptr[0 .. r.parked.len]);
             foreach (ref rt; roots)
                 markCandidate(rh, rt.proot);
             foreach (ref rg; ranges)
@@ -2509,30 +2509,52 @@ private:
         return false;
     }
 
+    /// True if `within` equals `t.m_curr` for any parked thread `t` in `parked`.
+    /// That holds only when `t` was suspended mid-`pushContext` (between
+    /// `c.within = m_curr` and `m_curr = c`) or mid-`popContext` (between
+    /// `m_curr = c.within` and `c.within = null`, spanning `swapContext`).
+    private static bool isParkedTransition(StackContext* within, ThreadBase[] parked) nothrow @nogc
+    {
+        foreach (t; parked)
+            if (t !is null && t.tupleof[tbField!"m_curr"] is within)
+                return true;
+        return false;
+    }
+
     /// Scan suspended fiber contexts from `sm_cbeg` without walking unsuspended
     /// threads' `m_curr`/`within` chains. Caller holds `ThreadBase.slock`.
     ///
     /// A running fiber has `c.within !is null` (and `tstack == bstack`); a main
     /// thread's stack is `&t.m_main`. Only truly suspended fibers have
-    /// `!isThreadMainContext(c)`, `c.within is null`, and `tstack != bstack`.
-    private static void scanSuspendedFiberList(ThreadHeap* heap) nothrow @nogc
+    /// `c.within is null`, `tstack != bstack`, and `!isThreadMainContext(c)`,
+    /// except during region collection (`parked.length > 0`), where a fiber with
+    /// `c.within is t.m_curr` for a parked member `t` was caught in the
+    /// `pushContext`/`popContext` window and must still be scanned.
+    private static void scanSuspendedFiberList(ThreadHeap* heap, ThreadBase[] parked = null) nothrow @nogc
     {
         for (StackContext* c = __traits(getMember, ThreadBase, "sm_cbeg"); c !is null; c = c.next)
         {
-            if (isThreadMainContext(c))
-                continue;
-            // Snapshot `within`, `bstack`, and `tstack` atomically once so we
-            // never race on double loads or walk another running thread's chain.
-            if (atomicLoad!(MemoryOrder.acq)(*cast(shared(StackContext*)*) &c.within) !is null)
+            // Cheap O(1) checks ahead of the O(T) `isThreadMainContext` walk:
+            // skips active fibers, terminated fibers, and idle main stacks.
+            auto within = cast(StackContext*) atomicLoad!(MemoryOrder.acq)(*cast(shared(StackContext*)*) &c.within);
+            const bool parkedTrans = within !is null && parked.length != 0 && isParkedTransition(within, parked);
+            if (within !is null && !parkedTrans)
                 continue;
             auto bs = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.bstack);
             auto ts = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.tstack);
             if (ts is null || bs is null || ts is bs)
                 continue;
-            // Re-check `within` after reading `tstack` to avoid scanning a fiber
-            // that was just resumed on another thread.
-            if (atomicLoad!(MemoryOrder.acq)(*cast(shared(StackContext*)*) &c.within) !is null)
-                continue;
+            if (!parkedTrans)
+            {
+                if (isThreadMainContext(c))
+                    continue;
+                // Re-check both `within` and `tstack` after the snapshot to skip
+                // a fiber that was just resumed or reset on another thread.
+                if (atomicLoad!(MemoryOrder.acq)(*cast(shared(StackContext*)*) &c.within) !is null)
+                    continue;
+                if (cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.tstack) !is ts)
+                    continue;
+            }
             scanRange(heap, ts, bs);
         }
     }
@@ -2571,10 +2593,10 @@ private:
 
     /// Like scanSuspendedFibers, for a caller that already holds the
     /// thread-list lock and has parked the members it scanned.
-    static void scanSuspendedFibersInto(ThreadHeap* heap) nothrow
+    static void scanSuspendedFibersInto(ThreadHeap* heap, ThreadBase[] parked = null) nothrow
     {
         markThreadObjects(heap);
-        scanSuspendedFiberList(heap);
+        scanSuspendedFiberList(heap, parked);
         drain(heap);
     }
 

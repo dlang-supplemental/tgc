@@ -12,6 +12,7 @@ import tgc.gcobj;
 import core.atomic;
 import core.memory;
 import core.thread;
+import core.time;
 import core.exception : OutOfMemoryError;
 
 private:
@@ -540,6 +541,150 @@ unittest // #9: sibling thread switching fibers concurrently while another colle
     assert(seen.length == 256);
     foreach (x; seen)
         assert(x == 42);
+}
+
+unittest // #9: concurrent Fiber.reset() (within stays null) during GC.collect()
+{
+    shared bool stop;
+    auto resetter = new Thread({
+        Fiber[4] fibers;
+        foreach (i; 0 .. fibers.length)
+            fibers[i] = new Fiber({
+                auto scratch = new int[](32);
+                scratch[] = 0x1111;
+                Fiber.yield();
+                scratch[0] = 0x2222;
+            });
+        while (!atomicLoad(stop))
+        {
+            foreach (idx, f; fibers)
+            {
+                if (f.state == Fiber.State.TERM)
+                    f.reset();
+                f.call(); // now HOLD (c.within is null, tstack != bstack)
+                if ((idx & 1) == 0)
+                    f.reset(); // mutates tstack while c.within stays null
+                else
+                {
+                    f.call(); // run to TERM
+                    f.reset();
+                }
+            }
+        }
+    });
+    resetter.start();
+    bool joined = false;
+    scope (exit)
+    {
+        if (!joined)
+        {
+            atomicStore(stop, true);
+            resetter.join();
+            joined = true;
+        }
+    }
+
+    int[] seen;
+    auto mine = new Fiber({
+        auto keep = new int[](256);
+        keep[] = 91;
+        Fiber.yield();
+        seen = keep.dup;
+    });
+    mine.call();
+    foreach (_; 0 .. 40)
+    {
+        churn(500);
+        GC.collect();
+    }
+    mine.call();
+    atomicStore(stop, true);
+    resetter.join();
+    joined = true;
+
+    assert(seen.length == 256);
+    foreach (x; seen)
+        assert(x == 91);
+}
+
+unittest // #9: high thread x high fiber count keeps GC.collect() latency bounded
+{
+    enum size_t numThreads = 12;
+    enum size_t fibersPerThread = 20;
+    enum size_t fiberStackBytes = 16 * 1024;
+
+    shared size_t ready;
+    shared bool stop;
+    Thread[numThreads] threads;
+    size_t started = 0;
+    bool joined = false;
+    scope (exit)
+    {
+        if (!joined)
+        {
+            atomicStore(stop, true);
+            foreach (ti; 0 .. started)
+                threads[ti].join();
+            joined = true;
+        }
+    }
+
+    foreach (ti; 0 .. numThreads)
+    {
+        threads[ti] = new Thread({
+            Fiber[fibersPerThread] fs;
+            foreach (fi; 0 .. fibersPerThread)
+            {
+                fs[fi] = new Fiber({
+                    Fiber.yield();
+                }, fiberStackBytes);
+                fs[fi].call(); // HOLD (suspended)
+                if ((fi & 1) == 1)
+                    fs[fi].call(); // TERM (tstack == bstack; fast O(1) skip)
+            }
+            atomicOp!"+="(ready, 1);
+            while (!atomicLoad(stop))
+                Thread.sleep(1.msecs);
+            foreach (f; fs)
+                if (f.state == Fiber.State.HOLD)
+                    f.call();
+        });
+        threads[ti].start();
+        started = ti + 1;
+    }
+
+    const waitDeadline = MonoTime.currTime + 10.seconds;
+    while (atomicLoad(ready) < numThreads)
+    {
+        assert(MonoTime.currTime < waitDeadline, "fiber worker threads failed to become ready");
+        Thread.sleep(1.msecs);
+    }
+
+    int[] seen;
+    auto mine = new Fiber({
+        auto keep = new int[](256);
+        keep[] = 73;
+        Fiber.yield();
+        seen = keep.dup;
+    }, fiberStackBytes);
+    mine.call();
+
+    const t0 = MonoTime.currTime;
+    foreach (_; 0 .. 50)
+        GC.collect();
+    const elapsed = MonoTime.currTime - t0;
+
+    mine.call();
+    atomicStore(stop, true);
+    foreach (t; threads)
+        t.join();
+    joined = true;
+    GC.collect();
+
+    assert(seen.length == 256);
+    foreach (x; seen)
+        assert(x == 73, "suspended fiber root lost under high thread/fiber count");
+    assert(elapsed < 5.seconds, "GC.collect() latency grew excessively with thread/fiber count");
 }
 
 unittest // #13: orphan overflow adoption when main does not collect
