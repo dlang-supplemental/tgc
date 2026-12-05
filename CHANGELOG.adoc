@@ -1,5 +1,19 @@
 = changelog
 
+[[changelog-unreleased]]
+== Unreleased
+
+=== Concurrency, safety, and architecture hardening (in progress)
+
+Work toward issues #3 to #14. Not release-ready: the new #4 thread-exit regression test can stall intermittently (a parked main thread is starved by back-to-back region collections), so this needs more work before a release.
+
+* Finalizer re-entrancy & deadlock prevention (#3): track per-thread `tlsInFinalizerDepth` across private, region, and `runFinalizers` passes so `GC.inFinalizer()` is accurate everywhere, region finalizers cannot deadlock on `regionCollectLock` or another region's lock, and private finalizers never trigger region collections.
+* Exit handoff & membership locking (#4, #5, #11): exiting threads publish their heap to `orphanList` with a `retiring` guard before detaching from regions (closing the UAF window against `collectRegion`); `_d_tgc_region_detach`, `_leave`, `_is_attached`, and `_malloc` check thread-local `h.regions` instead of racing on `r.members`; `collectRegion` guards non-parked members with `structLock`; `GC.realloc` keeps private blocks private and handles non-member region reallocs safely.
+* Cross-thread pool lookup & attribute atomics (#7): `Pool.locateConcurrent` uses acquire/release publish ordering (`info` → `kind` → `attr` on alloc; `attr` cleared first on release), and `changeAttr` routes region blocks through `r.lock` and aborts CAS when `A_ALLOC` is cleared.
+* OOM-safe locking & mark-stack fallback (#8): all lock acquisitions and parked-thread resumes use `scope (exit)` guards, `Pool.create` frees `meta` if base mapping fails, and `markCandidate` falls back to in-place mark-overflow scanning (`OsVec.tryPush`) so marking never throws OOM while threads are suspended.
+* Suspended-fiber scanning without racing unsuspended threads (#9): skip main stacks via immutable `&t.m_main` and atomically snapshot `c.within`, `bstack`, and `tstack` instead of walking live threads' `m_curr`/`within` chains.
+* Array/realloc/reserve arithmetic, alignment, lifecycle, and helpers (#6, #10, #12, #13, #14): fix `expandArrayUsed` underflow on large non-tail slices, guard `roundUpPages` overflow and `realloc` null returns, preserve `BlkAttr.ALIGNMENT_*` via width-adaptive `AttrWord` and `__arrayAllocCapacity`, enter the region in `spawnInRegion` so `MessageBox`/`Thread` live in the region, handle `mainHeap` exit and orphan overflow adoption, extend `runFinalizers` to cover regions and orphans, clamp `GC.enable()`, prevent region auto-collect thundering herd, probe `tgcActive()` once, credit region bytes to `allocatedInCurrentThread()`, and report mark-only pause times in `profileStats()`.
+
 [[changelog-v0.2.0]]
 == 0.2.0 - 2026-11-30
 
