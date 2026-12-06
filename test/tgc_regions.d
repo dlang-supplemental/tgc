@@ -1004,3 +1004,544 @@ unittest // #4/#8: rapid Thread.start under concurrent collectRegion never throw
     r.collect();
     GC.collect();
 }
+
+// ---- #9 (region/orphan fiber ownership), #10 (spawner exit), #13 (runFinalizers) ----
+
+__gshared Region handoffFiberRegion;
+__gshared int[] handoffFiberObserved;
+
+void handoffFiberBody()
+{
+    // Region-only array held exclusively on this region-owned fiber's stack.
+    auto data = handoffFiberRegion.make!(int[])(64);
+    foreach (k, ref x; data)
+        x = 0x61610000 + cast(int) k;
+    Fiber.yield();
+    handoffFiberObserved = data;
+}
+
+__gshared Region orphanFiberRegion;
+__gshared Fiber orphanPrivateFiber;
+__gshared Fiber orphanRegionFiber;
+__gshared int[] orphanPrivateSeen;
+__gshared int[] orphanRegionSeen;
+
+void orphanPrivateFiberBody()
+{
+    auto data = orphanFiberRegion.make!(int[])(64);
+    foreach (k, ref x; data)
+        x = 0x71710000 + cast(int) k;
+    Fiber.yield();
+    orphanPrivateSeen = data;
+}
+
+void orphanRegionFiberBody()
+{
+    auto data = orphanFiberRegion.make!(int[])(64);
+    foreach (k, ref x; data)
+        x = 0x72720000 + cast(int) k;
+    Fiber.yield();
+    orphanRegionSeen = data;
+}
+
+unittest // #9: region-owned fiber handoff across members and orphaned fiber survival
+{
+    // Part A: region-owned fiber created by Member A, handed to Member B while
+    // Member C hammers r.collect() and non-member Thread D hammers GC.collect().
+    auto r = Region.create();
+    r.attach();
+    scope (exit) r.detach();
+
+    handoffFiberRegion = r;
+    handoffFiberObserved = null;
+    scope (exit)
+    {
+        handoffFiberRegion = Region.init;
+        handoffFiberObserved = null;
+    }
+
+    shared bool stop;
+    shared bool collectorReady;
+    shared bool nonMemberReady;
+    shared size_t regionCols;
+    shared size_t nonMemberCols;
+    __gshared Fiber sharedFiber;
+    sharedFiber = null;
+    scope (exit) sharedFiber = null;
+    shared bool fiberReady;
+    shared bool resumeDone;
+    __gshared Throwable memberErr;
+    memberErr = null;
+    scope (exit) memberErr = null;
+
+    auto collector = new Thread({
+        r.attach();
+        scope (exit) r.detach();
+        atomicStore(collectorReady, true);
+        while (!atomicLoad(stop))
+        {
+            overwriteRegion(r, 64, 40);
+            r.collect();
+            atomicOp!"+="(regionCols, 1);
+        }
+    });
+    auto nonMember = new Thread({
+        atomicStore(nonMemberReady, true);
+        while (!atomicLoad(stop))
+        {
+            auto tmp = new int[](256);
+            tmp[0] = 1;
+            GC.collect();
+            atomicOp!"+="(nonMemberCols, 1);
+        }
+    });
+    auto memberA = new Thread({
+        try
+        {
+            r.attach();
+            scope (exit) r.detach();
+            auto f = r.make!Fiber(&handoffFiberBody);
+            static if (__traits(hasMember, Fiber, "allowMigration"))
+                f.allowMigration();
+            f.call(); // now suspended in HOLD holding region-only array
+            sharedFiber = f;
+            atomicStore!(MemoryOrder.rel)(fiberReady, true);
+        }
+        catch (Throwable e)
+            memberErr = e;
+    });
+    auto memberB = new Thread({
+        try
+        {
+            r.attach();
+            scope (exit) r.detach();
+            assert(waitFor(() => atomicLoad!(MemoryOrder.acq)(fiberReady)));
+            // Let collector run several rounds while fiber sits suspended across threads.
+            const targetCols = atomicLoad(regionCols) + 8;
+            assert(waitFor(() => atomicLoad(regionCols) >= targetCols));
+            auto f = sharedFiber;
+            f.call(); // resume on Member B
+            atomicStore!(MemoryOrder.rel)(resumeDone, true);
+        }
+        catch (Throwable e)
+            memberErr = e;
+    });
+
+    collector.start();
+    nonMember.start();
+    bool joinedAll = false;
+    scope (exit)
+    {
+        if (!joinedAll)
+        {
+            atomicStore(stop, true);
+            collector.join();
+            nonMember.join();
+        }
+    }
+    assert(waitFor(() => atomicLoad(collectorReady) && atomicLoad(nonMemberReady)));
+
+    memberA.start();
+    memberB.start();
+    memberA.join();
+    memberB.join();
+
+    atomicStore(stop, true);
+    collector.join();
+    nonMember.join();
+    joinedAll = true;
+
+    assert(memberErr is null, memberErr ? memberErr.msg : "");
+    assert(atomicLoad!(MemoryOrder.acq)(resumeDone));
+    assert(atomicLoad(nonMemberCols) > 0);
+    assert(handoffFiberObserved.length == 64);
+    foreach (k, x; handoffFiberObserved)
+        assert(x == 0x61610000 + cast(int) k, "region-owned fiber root lost during cross-member handoff");
+
+    // Part B: worker creates suspended fibers (private and region-owned)
+    // holding region-only objects and exits; both must keep region objects alive
+    // while the worker heap sits on orphanList and after adoption.
+    orphanFiberRegion = r;
+    orphanPrivateFiber = null;
+    orphanRegionFiber = null;
+    orphanPrivateSeen = null;
+    orphanRegionSeen = null;
+    scope (exit)
+    {
+        orphanFiberRegion = Region.init;
+        orphanPrivateFiber = null;
+        orphanRegionFiber = null;
+        orphanPrivateSeen = null;
+        orphanRegionSeen = null;
+    }
+
+    auto creator = new Thread({
+        r.attach();
+        auto fp = new Fiber(&orphanPrivateFiberBody);
+        static if (__traits(hasMember, Fiber, "allowMigration"))
+            fp.allowMigration();
+        fp.call(); // HOLD on worker's private heap
+        orphanPrivateFiber = fp;
+
+        auto fr = r.make!Fiber(&orphanRegionFiberBody);
+        static if (__traits(hasMember, Fiber, "allowMigration"))
+            fr.allowMigration();
+        fr.call(); // HOLD on region heap
+        orphanRegionFiber = fr;
+        // Worker exits immediately; `fp`'s heap moves to orphanList.
+    });
+    creator.start();
+    creator.join();
+
+    // Collect region BEFORE main calls GC.collect() (orphan is still on orphanList).
+    foreach (_; 0 .. 4)
+    {
+        overwriteRegion(r, 64, 120);
+        r.collect();
+    }
+    // Now adopt orphans into main and collect again.
+    GC.collect();
+    foreach (_; 0 .. 3)
+    {
+        overwriteRegion(r, 64, 120);
+        r.collect();
+    }
+
+    orphanPrivateFiber.call();
+    orphanRegionFiber.call();
+    assert(orphanPrivateSeen.length == 64);
+    foreach (k, x; orphanPrivateSeen)
+        assert(x == 0x71710000 + cast(int) k, "orphaned private fiber lost region root");
+    assert(orphanRegionSeen.length == 64);
+    foreach (k, x; orphanRegionSeen)
+        assert(x == 0x72720000 + cast(int) k, "orphaned region fiber lost region root");
+}
+
+unittest // #10: spawner exits after spawnMessaging outside enterMessaging(); third thread still messages child
+{
+    import std.concurrency : Tid, OwnerTerminated, receive, receiveOnly, send, thisTid;
+
+    static void receiverWorker()
+    {
+        import std.concurrency : Tid, OwnerTerminated, receive, send;
+        bool done = false;
+        while (!done)
+        {
+            receive(
+                (OwnerTerminated _) {},
+                (Tid replyTo, int v) { replyTo.send(v + 100); done = true; }
+            );
+        }
+    }
+
+    __gshared Tid spawnedTid;
+    shared bool tidReady;
+
+    // Spawner calls spawnMessaging OUTSIDE enterMessaging() and exits right away.
+    auto spawner = new Thread({
+        spawnedTid = spawnMessaging(&receiverWorker);
+        atomicStore!(MemoryOrder.rel)(tidReady, true);
+    });
+    spawner.start();
+    spawner.join();
+    assert(atomicLoad!(MemoryOrder.acq)(tidReady));
+
+    // Main adopts spawner's exited private heap and collects aggressively.
+    // If MessageBox/Mutex/Condition had been on spawner's private heap, they
+    // would be reclaimed here.
+    foreach (_; 0 .. 4)
+    {
+        auto junk = new int[](2048);
+        junk[0] = 1;
+        GC.collect();
+    }
+
+    auto mr = messagingRegion();
+    {
+        auto s = enterMessaging();
+        spawnedTid.send(thisTid, 23);
+        assert(receiveOnly!int() == 123);
+    }
+    assert(waitFor(() => mr.stats.members >= 1));
+}
+
+// ---- #13: library-unload GC.runFinalizers(segment) across all 4 heaps -------
+
+shared int unloadStructDtors;
+shared int unloadClassDtors;
+shared int unloadInFinalizerOk;
+shared int unloadInFinalizerBad;
+shared int keepStructDtors;
+shared int keepClassDtors;
+__gshared Region unloadFinRegion;
+
+struct UnloadStruct
+{
+    ulong tag;
+    ~this()
+    {
+        if (GC.inFinalizer())
+            atomicOp!"+="(unloadInFinalizerOk, 1);
+        else
+            atomicOp!"+="(unloadInFinalizerBad, 1);
+        // Re-entrant GC / region / runFinalizers calls must be safe no-ops (no deadlock).
+        GC.collect();
+        unloadFinRegion.collect();
+        GC.free(&this);
+        GC.runFinalizers(null);
+        atomicOp!"+="(unloadStructDtors, 1);
+    }
+}
+
+class UnloadClass
+{
+    ulong[4] tag;
+    ~this()
+    {
+        if (GC.inFinalizer())
+            atomicOp!"+="(unloadInFinalizerOk, 1);
+        else
+            atomicOp!"+="(unloadInFinalizerBad, 1);
+        GC.collect();
+        unloadFinRegion.collect();
+        GC.free(cast(void*) this);
+        GC.runFinalizers(null);
+        atomicOp!"+="(unloadClassDtors, 1);
+    }
+}
+
+struct KeepStruct
+{
+    ulong tag;
+    ~this() nothrow
+    {
+        atomicOp!"+="(keepStructDtors, 1);
+    }
+}
+
+class KeepClass
+{
+    ulong[4] tag;
+    ~this() nothrow
+    {
+        atomicOp!"+="(keepClassDtors, 1);
+    }
+}
+
+unittest // #13: GC.runFinalizers(segment) covers self, live worker, orphan, and region heaps
+{
+    auto r = Region.create();
+    r.attach();
+    scope (exit) r.detach();
+
+    unloadFinRegion = r;
+    scope (exit) unloadFinRegion = Region.init;
+
+    // Drain any prior garbage before resetting counters.
+    GC.collect();
+    r.collect();
+
+    atomicStore(unloadStructDtors, 0);
+    atomicStore(unloadClassDtors, 0);
+    atomicStore(unloadInFinalizerOk, 0);
+    atomicStore(unloadInFinalizerBad, 0);
+    atomicStore(keepStructDtors, 0);
+    atomicStore(keepClassDtors, 0);
+
+    // 1. Calling thread's private heap: single struct, small array, large (>4 KiB)
+    //    array, and >300 classes to force multi-batch workCap looping in Pass A.
+    auto selfStruct = new UnloadStruct(1);
+    auto selfSmallArr = new UnloadStruct[](4);
+    auto selfLargeArr = new UnloadStruct[](600); // 4800 bytes -> PG_LARGE
+    UnloadClass[] selfClasses;
+    selfClasses.length = 300;
+    foreach (i; 0 .. selfClasses.length)
+        selfClasses[i] = new UnloadClass;
+    auto selfKeepStruct = new KeepStruct(1);
+    auto selfKeepClass = new KeepClass;
+
+    // 2. Shared region heap: struct, small array, large array, and >300 classes
+    //    to exercise Pass B multi-batching outside r.lock.
+    UnloadStruct* regStruct;
+    UnloadStruct[] regSmallArr;
+    UnloadStruct[] regLargeArr;
+    UnloadClass[] regClasses;
+    KeepStruct* regKeepStruct;
+    KeepClass regKeepClass;
+    {
+        auto s = r.enter();
+        regStruct = new UnloadStruct(2);
+        regSmallArr = new UnloadStruct[](5);
+        regLargeArr = new UnloadStruct[](600);
+        regClasses.length = 300;
+        foreach (i; 0 .. regClasses.length)
+            regClasses[i] = new UnloadClass;
+        regKeepStruct = new KeepStruct(2);
+        regKeepClass = new KeepClass;
+    }
+
+    // 3. Another LIVE running thread's private heap (stays alive during runFinalizers).
+    shared bool liveReady;
+    shared bool liveStop;
+    bool liveJoined = false;
+    auto liveWorker = new Thread({
+        auto lwStruct = new UnloadStruct(3);
+        auto lwArr = new UnloadStruct[](6);
+        auto lwLarge = new UnloadStruct[](600);
+        auto lwClass = new UnloadClass;
+        auto lwKeepS = new KeepStruct(3);
+        auto lwKeepC = new KeepClass;
+        atomicStore!(MemoryOrder.rel)(liveReady, true);
+        while (!atomicLoad!(MemoryOrder.acq)(liveStop))
+            Thread.sleep(1.msecs);
+        // Keep references live on stack until after runFinalizers completes.
+        assert(lwStruct !is null && lwArr.length == 6 && lwLarge.length == 600
+            && lwClass !is null && lwKeepS !is null && lwKeepC !is null);
+    });
+    liveWorker.start();
+    scope (exit)
+    {
+        if (!liveJoined)
+        {
+            atomicStore!(MemoryOrder.rel)(liveStop, true);
+            liveWorker.join();
+            liveJoined = true;
+        }
+    }
+    assert(waitFor(() => atomicLoad!(MemoryOrder.acq)(liveReady)));
+
+    // 4. An EXITED thread's unadopted ORPHAN heap (main does NOT call GC.collect()
+    //    before runFinalizers, so the exited heap sits on orphanList).
+    __gshared UnloadStruct* orphanPinS;
+    __gshared UnloadStruct[] orphanPinArr;
+    __gshared UnloadClass orphanPinC;
+    __gshared KeepStruct* orphanKeepS;
+    __gshared KeepClass orphanKeepC;
+    scope (exit)
+    {
+        orphanPinS = null;
+        orphanPinArr = null;
+        orphanPinC = null;
+        orphanKeepS = null;
+        orphanKeepC = null;
+    }
+    auto orphanMaker = new Thread({
+        orphanPinS = new UnloadStruct(4);
+        orphanPinArr = new UnloadStruct[](7);
+        orphanPinC = new UnloadClass;
+        orphanKeepS = new KeepStruct(4);
+        orphanKeepC = new KeepClass;
+    });
+    orphanMaker.start();
+    orphanMaker.join();
+
+    // Expected counts across all 4 heaps:
+    //   UnloadStruct: (1+4+600) + (1+5+600) + (1+6+600) + (1+7) = 605 + 606 + 607 + 8 = 1826
+    //   UnloadClass:  300 + 300 + 1 + 1 = 602
+    enum int expectedStructs = (1 + 4 + 600) + (1 + 5 + 600) + (1 + 6 + 600) + (1 + 7);
+    enum int expectedClasses = 300 + 300 + 1 + 1;
+
+    // Simulate library unload by passing the exact code addresses of UnloadStruct.xdtor
+    // and UnloadClass.destructor (distinct from KeepStruct.xdtor and KeepClass.destructor).
+    assert(typeid(UnloadStruct).xdtor !is null && typeid(UnloadStruct).xdtor !is typeid(KeepStruct).xdtor);
+    assert(typeid(UnloadClass).destructor !is null && typeid(UnloadClass).destructor !is typeid(KeepClass).destructor);
+    auto structSeg = (cast(const(ubyte)*) typeid(UnloadStruct).xdtor)[0 .. 1];
+    auto classSeg = (cast(const(ubyte)*) typeid(UnloadClass).destructor)[0 .. 1];
+
+    GC.runFinalizers(structSeg);
+    GC.runFinalizers(classSeg);
+
+    assert(atomicLoad(unloadStructDtors) == expectedStructs,
+        "runFinalizers missed UnloadStruct instances in one or more heaps");
+    assert(atomicLoad(unloadClassDtors) == expectedClasses,
+        "runFinalizers missed UnloadClass instances in one or more heaps");
+    assert(atomicLoad(unloadInFinalizerBad) == 0,
+        "GC.inFinalizer() returned false inside runFinalizers destructor");
+    assert(atomicLoad(unloadInFinalizerOk) == expectedStructs + expectedClasses);
+    assert(atomicLoad(keepStructDtors) == 0 && atomicLoad(keepClassDtors) == 0,
+        "runFinalizers finalized objects whose destructors are outside segment");
+
+    // Second runFinalizers must be a complete no-op (FINALIZE bit already cleared).
+    GC.runFinalizers(structSeg);
+    GC.runFinalizers(classSeg);
+    assert(atomicLoad(unloadStructDtors) == expectedStructs,
+        "second runFinalizers double-finalized UnloadStruct");
+    assert(atomicLoad(unloadClassDtors) == expectedClasses,
+        "second runFinalizers double-finalized UnloadClass");
+
+    // Stop live worker, drop all references, and collect everything:
+    // already-finalized Unload* objects must NOT be double-finalized by sweep!
+    atomicStore!(MemoryOrder.rel)(liveStop, true);
+    liveWorker.join();
+    liveJoined = true;
+
+    selfStruct = null;
+    selfSmallArr = null;
+    selfLargeArr = null;
+    selfClasses = null;
+    selfKeepStruct = null;
+    selfKeepClass = null;
+    regStruct = null;
+    regSmallArr = null;
+    regLargeArr = null;
+    regClasses = null;
+    regKeepStruct = null;
+    regKeepClass = null;
+    orphanPinS = null;
+    orphanPinArr = null;
+    orphanPinC = null;
+    orphanKeepS = null;
+    orphanKeepC = null;
+
+    scrubStack();
+    foreach (_; 0 .. 3)
+    {
+        overwriteRegion(r, 16, 400);
+        r.collect();
+        GC.collect();
+    }
+
+    assert(atomicLoad(unloadStructDtors) == expectedStructs,
+        "sweep double-finalized UnloadStruct after runFinalizers");
+    assert(atomicLoad(unloadClassDtors) == expectedClasses,
+        "sweep double-finalized UnloadClass after runFinalizers");
+    assert(atomicLoad(keepStructDtors) >= 2 && atomicLoad(keepClassDtors) >= 2,
+        "non-segment survivor objects failed to finalize on subsequent collect");
+}
+
+unittest // #12 & #14: aligned allocations inside regions and profileStats pause accounting
+{
+    auto r = Region.create();
+    r.attach();
+    scope (exit) r.detach();
+
+    static if (__traits(hasMember, GC.BlkAttr, "ALIGNMENT_MASK"))
+    {
+        const a4k = GC.convertAlignmentToBlkAttr(4096);
+        const a8k = GC.convertAlignmentToBlkAttr(8192);
+        auto p4 = r.malloc(16, a4k | GC.BlkAttr.NO_SCAN);
+        auto p8 = r.malloc(16, a8k | GC.BlkAttr.NO_SCAN);
+        assert(p4 !is null && r.owns(p4) && (cast(size_t) p4 & 4095) == 0);
+        assert(p8 !is null && r.owns(p8) && (cast(size_t) p8 & 8191) == 0);
+        assert((GC.getAttr(p4) & GC.BlkAttr.ALIGNMENT_MASK) == a4k);
+        assert((GC.getAttr(p8) & GC.BlkAttr.ALIGNMENT_MASK) == a8k);
+
+        {
+            auto s = r.enter();
+            auto ap = cast(ubyte*) GC.malloc(16, GC.BlkAttr.APPENDABLE | GC.BlkAttr.NO_SCAN | a8k);
+            assert(ap !is null && r.owns(ap) && (cast(size_t) ap & 8191) == 0);
+            ap[0] = 0x7E;
+            auto sl = ap[0 .. 16];
+            assert(sl.capacity >= 16);
+        }
+        GC.free(p4);
+        GC.free(p8);
+    }
+
+    // Verify profileStats invariants after region collection.
+    overwriteRegion(r, 32, 100);
+    r.collect();
+    const ps = GC.profileStats();
+    assert(ps.numCollections > 0);
+    assert(ps.totalPauseTime <= ps.totalCollectionTime);
+}
