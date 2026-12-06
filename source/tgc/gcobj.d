@@ -11,7 +11,7 @@ version (Tgc_default)
     extern (C) __gshared string[] rt_options = [ "gcopt=gc:tgc" ];
 }
 
-private shared bool tgcProbed;
+private shared ubyte tgcProbeState; // 0 = unprobed, 1 = probing, 2 = done
 
 /**
  * Returns true when `tgc` is the collector the runtime is using (selected by
@@ -22,12 +22,25 @@ private shared bool tgcProbed;
  */
 bool tgcActive() nothrow
 {
-    import core.atomic : atomicLoad, cas;
+    import core.atomic : atomicLoad, atomicStore, cas, MemoryOrder;
     import core.memory : GC;
+    import core.thread.osthread : Thread;
 
     if (tgc_isActive())
         return true;
-    if (!atomicLoad(tgcProbed) && cas(&tgcProbed, false, true))
+    if (atomicLoad!(MemoryOrder.acq)(tgcProbeState) == 2)
+        return tgc_isActive();
+    if (GC.inFinalizer())
+        return tgc_isActive();
+    if (cas(&tgcProbeState, cast(ubyte) 0, cast(ubyte) 1))
+    {
+        scope (exit) atomicStore!(MemoryOrder.rel)(tgcProbeState, cast(ubyte) 2);
         GC.free(GC.malloc(1));
+    }
+    else
+    {
+        while (atomicLoad!(MemoryOrder.acq)(tgcProbeState) == 1)
+            Thread.yield();
+    }
     return tgc_isActive();
 }
