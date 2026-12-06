@@ -143,7 +143,7 @@ private size_t blockAlignment(uint bits) nothrow @nogc pure
     static if (__traits(hasMember, BlkAttr, "ALIGNMENT_MASK"))
     {
         const a = bits & BlkAttr.ALIGNMENT_MASK;
-        if (a <= BlkAttr.ALIGNMENT_16)
+        if (a <= BlkAttr.ALIGNMENT_16 || a > BlkAttr.ALIGNMENT_MAX)
             return 16;
         return core.memory.GC.convertBlkAttrToAlignment(cast(BlkAttr) a);
     }
@@ -155,7 +155,13 @@ pragma(inline, true)
 private size_t allocPad(size_t size, size_t alignment, uint bits) nothrow pure
 {
     static if (alignedBlockMeta)
+    {
+        // `allocBlock` routes `alignment > MAX_SMALL` to large (>= PAGESIZE)
+        // blocks, where `blockmeta` always uses `LargeArrayHeader` (`LARGEPAD`).
+        if ((bits & BlkAttr.APPENDABLE) && alignment > MAX_SMALL)
+            return bm.LARGEPAD(alignment);
         return bm.__allocPad(size, alignment, bits);
+    }
     else
         return bm.__allocPad(size, bits);
 }
@@ -197,6 +203,8 @@ private enum tbField(string name) = () {
 static assert(tbField!"m_curr" >= 0 && tbField!"m_tlsrtdata" >= 0
     && tbField!"m_main" >= 0 && tbField!"m_lock" >= 0,
     "druntime ThreadBase layout changed; update tgc stack/TLS scanning");
+static assert(ThreadBase.tupleof[tbField!"m_main"].offsetof > 0,
+    "ThreadBase.m_main must sit at a non-zero class offset");
 
 version (Windows)
 {
@@ -441,6 +449,7 @@ private struct ThreadHeap
     OsVec!PageRef[NBINS] partial;
     PoolIndex index;
     OsVec!ScanRange stack;
+    OsVec!ScanRange fiberRanges; /// scratch: heap-owned suspended fiber stacks scanned outside slock
 
     size_t usedBytes;        /// bytes in allocated blocks (block granularity)
     size_t poolPages;        /// pages mapped for this heap
@@ -450,9 +459,10 @@ private struct ThreadHeap
     size_t numCollections;
     size_t deferredForeignFrees;
 
-    bool collecting;
+    shared bool collecting;  /// seq/rel paired with `runFinalizersActive`
     bool inFinalizer;
     bool markOverflow;       /// mark stack failed to grow; drain falls back to full scan
+    shared bool inMutator;   /// set during explicit free/resize; paired with `runFinalizersActive`
     shared bool retiring;    /// set while exiting thread removes itself from regions
     /// Monotonic tick deadline before which no region collection should
     /// re-park this thread (covers overlapping regions).
@@ -491,6 +501,7 @@ private struct ThreadHeap
             l.release();
         index.pools.release();
         stack.release();
+        fiberRanges.release();
         regions.release();
         osFree(&this, roundUpPages(ThreadHeap.sizeof));
     }
@@ -516,6 +527,29 @@ private ref PoolIndex globalIndex() nothrow @nogc
     return *globalIndexStorage;
 }
 private __gshared SpinLock globalLock = SpinLock(SpinLock.Contention.brief);
+
+/// Active `runFinalizers` calls (non-zero only during shared-library unload or
+/// `gc_term` cleanup=finalize). Defers explicit `GC.free` and keeps `slock`
+/// around private fiber scanning while finalizers are executing outside locks.
+private shared size_t runFinalizersActive;
+
+private struct PendingFin
+{
+    void* base;
+    size_t size;
+    AttrWord attr;
+}
+
+/// Stack-allocated pin range for blocks claimed by `runFinalizers` whose
+/// destructors execute outside all locks. Guarded by `rootsLock`.
+private struct FinPinRange
+{
+    PendingFin* ptr;
+    size_t len;
+    FinPinRange* next;
+}
+
+private __gshared FinPinRange* finPinHead;
 
 /// Preferred heap that adopts exiting threads' pools; guarded by `orphanLock`
 /// on transition (cleared if that thread exits, reclaimed by the next thread).
@@ -583,15 +617,15 @@ private ThreadHeap* currentHeap() nothrow @nogc
         return h;
     auto h = ThreadHeap.create();
     tlsHeap = h;
-    if (atomicLoad(*cast(shared(ThreadHeap*)*) &mainHeap) is null)
+    if (atomicLoad!(MemoryOrder.acq)(*cast(shared(ThreadHeap*)*) &mainHeap) is null)
     {
         orphanLock.lock();
         scope (exit) orphanLock.unlock();
-        if (mainHeap is null)
-            mainHeap = h;
+        if (atomicLoad!(MemoryOrder.acq)(*cast(shared(ThreadHeap*)*) &mainHeap) is null)
+            atomicStore!(MemoryOrder.rel)(*cast(shared(ThreadHeap*)*) &mainHeap, cast(shared ThreadHeap*) h);
     }
     if (auto t = ThreadBase.getThis())
-        t.tlsGCData() = h;
+        atomicStore!(MemoryOrder.rel)(*cast(shared(void*)*) &t.tlsGCData(), cast(shared void*) h);
     return h;
 }
 
@@ -613,34 +647,46 @@ extern (C) void _d_register_tgc_gc()
 private void threadInitHook(ThreadBase base) nothrow @nogc
 {
     if (tlsHeap !is null)
-        base.tlsGCData() = tlsHeap;
+        atomicStore!(MemoryOrder.rel)(*cast(shared(void*)*) &base.tlsGCData(), cast(shared void*) tlsHeap);
 }
 
-private __gshared bool tgcInitialized;
+private shared bool tgcInitialized;
 
 /// True once the runtime has selected and constructed `tgc` as the active GC.
 extern (C) bool tgc_isActive() nothrow @nogc
 {
-    return tgcInitialized;
+    return atomicLoad!(MemoryOrder.acq)(tgcInitialized);
 }
 
 private GC initialize()
 {
     import core.lifetime : emplace;
 
-    tgcInitialized = true;
-
     auto gc = cast(ThreadGC) cstdlib.malloc(__traits(classInstanceSize, ThreadGC));
     if (!gc)
         onOutOfMemoryError();
 
     tgcInstance = emplace(gc);
+    // Publish `tgcInstance` before `tgcInitialized` with release semantics
+    // so ARM64 readers observing `tgc_isActive() == true` see `tgcInstance`.
+    atomicStore!(MemoryOrder.rel)(tgcInitialized, true);
     return tgcInstance;
+}
+
+private bool isStructTypeInfo(const TypeInfo ti) nothrow @nogc
+{
+    auto ci = typeid(ti);
+    if (ci is typeid(TypeInfo_Struct))
+        return true;
+    // Windows DLLs with static druntime using `gc_setProxy` pass their own
+    // `TypeInfo_Struct` ClassInfo instance; fall back to its canonical name
+    // so DLL structs still get `BlkAttr.STRUCTFINAL`.
+    return ci !is null && ci.name == typeid(TypeInfo_Struct).name;
 }
 
 private void adjustAttrs(ref uint attrs, const TypeInfo ti) nothrow @nogc
 {
-    if ((attrs & BlkAttr.FINALIZE) && ti !is null && typeid(ti) is typeid(TypeInfo_Struct))
+    if ((attrs & BlkAttr.FINALIZE) && ti !is null && isStructTypeInfo(ti))
         attrs |= BlkAttr.STRUCTFINAL;
     else
         attrs &= ~BlkAttr.STRUCTFINAL;
@@ -660,7 +706,8 @@ private void[] setupMetadata(void[] block, uint bits, size_t padding, size_t use
     if (bits & BlkAttr.APPENDABLE)
     {
         const tiSize = (bits & BlkAttr.STRUCTFINAL) ? (void*).sizeof : 0;
-        setArrayUsed(info, used, false, size_t.max, tiSize);
+        const ok = setArrayUsed(info, used, false, size_t.max, tiSize);
+        assert(ok);
         const cap = __arrayAllocCapacity(info);
         return __arrayStart(info)[0 .. cap];
     }
@@ -800,7 +847,7 @@ private struct Region
     ThreadHeap* heap;
     OwnerLock lock;
     OsVec!RegionMember members;
-    OsVec!ThreadBase parked;   /// scratch: members parked by a collection
+    OsVec!RegionMember parked; /// scratch: members parked by a collection
     version (Windows)
         OsVec!WinParkedContext parkedWin; /// scratch: captured Windows contexts
     long lastPauseNs;
@@ -964,7 +1011,7 @@ class ThreadGC : GC
         if (tlsInFinalizerDepth > 0)
             return;
         auto heap = currentHeap();
-        if (heap.collecting || heap.inFinalizer)
+        if (atomicLoad!(MemoryOrder.acq)(heap.collecting) || heap.inFinalizer)
             return;
         collectHeap(heap);
         // Also collect the regions this thread belongs to (this parks their
@@ -975,10 +1022,10 @@ class ThreadGC : GC
 
     void minimize() nothrow
     {
-        if (tlsInFinalizerDepth > 0)
+        if (tlsInFinalizerDepth > 0 || atomicLoad!(MemoryOrder.acq)(runFinalizersActive) > 0)
             return;
         auto heap = currentHeap();
-        if (heap.collecting || heap.inFinalizer)
+        if (atomicLoad!(MemoryOrder.acq)(heap.collecting) || heap.inFinalizer)
             return;
         releaseEmptyPools(heap, 1);
         foreach (i; 0 .. heap.regions.len)
@@ -986,7 +1033,7 @@ class ThreadGC : GC
             auto r = heap.regions.ptr[i];
             r.lock.lock();
             scope (exit) r.lock.unlock();
-            if (!r.heap.collecting && !r.heap.inFinalizer)
+            if (!atomicLoad!(MemoryOrder.acq)(r.heap.collecting) && !r.heap.inFinalizer)
                 releaseEmptyPools(r.heap, 1);
         }
     }
@@ -1016,11 +1063,10 @@ class ThreadGC : GC
         if (lookupLocal(p, b))
             return b.base is p ? (b.attr & A_MASK) : 0;
         globalLock.lock();
-        uint r = 0;
+        scope (exit) globalLock.unlock();
         if (lookupGlobal(p, b) && b.base is p)
-            r = b.attr & A_MASK;
-        globalLock.unlock();
-        return r;
+            return b.attr & A_MASK;
+        return 0;
     }
 
     uint setAttr(void* p, uint mask) nothrow
@@ -1135,11 +1181,12 @@ class ThreadGC : GC
             if (np is null)
                 return null;
             memcpy(np, p, size < osz ? size : osz);
-            if (lockRegionOf(p, b) is r)
+            if (auto r2 = lockRegionOf(p, b))
             {
-                if (b.base is p && !r.heap.inFinalizer)
+                scope (exit) r2.lock.unlock();
+                if (r2 is r && b.base is p && !r.heap.inFinalizer
+                    && atomicLoad!(MemoryOrder.acq)(runFinalizersActive) == 0)
                     freeLocal(r.heap, b);
-                r.lock.unlock();
             }
             return np;
         }
@@ -1164,14 +1211,15 @@ class ThreadGC : GC
     {
         if (!p)
             return 0;
+        if (tlsInFinalizerDepth > 0)
+            onInvalidMemoryOperationError();
         Blk b;
         if (lookupLocal(p, b))
             return b.base is p ? extendIn(currentHeap(), b, p, minsize, maxsize) : 0;
         if (auto r = lockRegionOf(p, b))
         {
-            const n = b.base is p ? extendIn(r.heap, b, p, minsize, maxsize) : 0;
-            r.lock.unlock();
-            return n;
+            scope (exit) r.lock.unlock();
+            return b.base is p ? extendIn(r.heap, b, p, minsize, maxsize) : 0;
         }
         return 0;
     }
@@ -1210,6 +1258,8 @@ class ThreadGC : GC
     {
         if (!p || tlsInFinalizerDepth > 0)
             return;
+        if (atomicLoad!(MemoryOrder.acq)(runFinalizersActive) > 0)
+            return;
         auto heap = tlsHeap;
         if (heap !is null && heap.inFinalizer)
             return;
@@ -1222,9 +1272,9 @@ class ThreadGC : GC
         }
         if (auto r = lockRegionOf(p, b))
         {
+            scope (exit) r.lock.unlock();
             if (b.base is p && !r.heap.inFinalizer)
                 freeLocal(r.heap, b);
-            r.lock.unlock();
             return;
         }
         // Foreign or unknown block: never touch it. The owner reclaims
@@ -1241,9 +1291,8 @@ class ThreadGC : GC
         if (lookupLocal(p, b))
             return b.base;
         globalLock.lock();
-        void* r = lookupGlobal(p, b) ? b.base : null;
-        globalLock.unlock();
-        return r;
+        scope (exit) globalLock.unlock();
+        return lookupGlobal(p, b) ? b.base : null;
     }
 
     size_t sizeOf(void* p) nothrow @nogc
@@ -1254,9 +1303,8 @@ class ThreadGC : GC
         if (lookupLocal(p, b))
             return b.base is p ? b.size : 0;
         globalLock.lock();
-        size_t r = (lookupGlobal(p, b) && b.base is p) ? b.size : 0;
-        globalLock.unlock();
-        return r;
+        scope (exit) globalLock.unlock();
+        return (lookupGlobal(p, b) && b.base is p) ? b.size : 0;
     }
 
     BlkInfo query(void* p) nothrow
@@ -1269,14 +1317,13 @@ class ThreadGC : GC
         if (!ok)
         {
             globalLock.lock();
-            ok = lookupGlobal(p, b);
-            if (ok)
+            scope (exit) globalLock.unlock();
+            if (lookupGlobal(p, b))
             {
                 info.base = b.base;
                 info.size = b.size;
                 info.attr = b.attr & A_MASK;
             }
-            globalLock.unlock();
             return info;
         }
         info.base = b.base;
@@ -1389,50 +1436,426 @@ class ThreadGC : GC
         return 0;
     }
 
-    private static void finalizeHeapInSegment(ThreadHeap* heap, const scope void[] segment) nothrow
+    private static bool claimFinalizerBit(Pool* pool, size_t gran, out AttrWord claimedAttr) nothrow @nogc
+    {
+        auto ap = cast(shared(AttrWord)*) &pool.attr[gran];
+        for (;;)
+        {
+            const oldv = atomicLoad!(MemoryOrder.acq)(*ap);
+            if (!(oldv & A_ALLOC) || !(oldv & BlkAttr.FINALIZE))
+                return false;
+            const newv = cast(AttrWord)(oldv & ~BlkAttr.FINALIZE);
+            if (cas(ap, oldv, newv))
+            {
+                claimedAttr = oldv;
+                return true;
+            }
+        }
+    }
+
+    /// Scan `heap` for allocated blocks with `BlkAttr.FINALIZE` whose finalizer
+    /// lives in `segment`, atomically clearing `BlkAttr.FINALIZE` and appending
+    /// claimed entries to `workPtr[0 .. workCap]`. Returns true if `workCap`
+    /// filled and more matching blocks may remain.
+    private static bool collectHeapFinalizersInSegment(
+        ThreadHeap* heap,
+        const scope void[] segment,
+        PendingFin* workPtr,
+        size_t workCap,
+        ref size_t workLen) nothrow
     {
         import core.internal.gc.blockmeta : __getBlockFinalizerInfo;
 
-        if (heap.collecting)
-            return;
-        heap.inFinalizer = true;
-        scope (exit) heap.inFinalizer = false;
+        if (heap is null)
+            return false;
         foreach (pi; 0 .. heap.index.pools.len)
         {
             auto pool = heap.index.pools.ptr[pi];
-            foreach (pg; 0 .. pool.npages)
+            size_t pg = 0;
+            while (pg < pool.npages)
             {
-                if (!pool.hasFinal[pg])
-                    continue;
-                forEachBlockInPage(pool, pg, (void* base, size_t size, size_t gran) nothrow {
-                    const a = pool.attr[gran];
-                    if ((a & A_ALLOC) && (a & BlkAttr.FINALIZE))
+                const k = pool.loadKind(pg);
+                if (k < NBINS)
+                {
+                    if (pool.loadHasFinal(pg))
                     {
-                        auto ti = __getBlockFinalizerInfo(base, size, a & A_MASK);
-                        if (rt_hasFinalizerInSegment(base, size, ti, segment))
+                        const sh = binShift[k];
+                        const step = (cast(size_t) 1 << sh) >> GRAN_SHIFT;
+                        const per = PAGESIZE >> sh;
+                        auto pbase = pool.base + pg * PAGESIZE;
+                        const g0 = pg * GRANS_PER_PAGE;
+                        foreach (i; 0 .. per)
                         {
-                            finalizeBlock(base, size, a);
-                            pool.storeAttr(gran, cast(AttrWord)(a & ~BlkAttr.FINALIZE));
+                            const gran = g0 + i * step;
+                            const a = pool.loadAttr(gran);
+                            if ((a & A_ALLOC) && (a & BlkAttr.FINALIZE))
+                            {
+                                auto base = pbase + (i << sh);
+                                const sz = cast(size_t) 1 << sh;
+                                auto ti = __getBlockFinalizerInfo(base, sz, a & A_MASK);
+                                if (rt_hasFinalizerInSegment(base, sz, ti, segment))
+                                {
+                                    if (workLen >= workCap)
+                                        return true;
+                                    AttrWord claimed = void;
+                                    if (claimFinalizerBit(pool, gran, claimed))
+                                        workPtr[workLen++] = PendingFin(base, sz, claimed);
+                                }
+                            }
                         }
                     }
-                });
+                    pg++;
+                }
+                else if (k == PG_LARGE)
+                {
+                    size_t n = pool.loadInfo(pg);
+                    if (n == 0 || pg + n > pool.npages)
+                        n = 1;
+                    if (pool.loadHasFinal(pg))
+                    {
+                        const gran = pg * GRANS_PER_PAGE;
+                        const a = pool.loadAttr(gran);
+                        if ((a & A_ALLOC) && (a & BlkAttr.FINALIZE))
+                        {
+                            auto base = pool.base + pg * PAGESIZE;
+                            const sz = n * PAGESIZE;
+                            auto ti = __getBlockFinalizerInfo(base, sz, a & A_MASK);
+                            if (rt_hasFinalizerInSegment(base, sz, ti, segment))
+                            {
+                                if (workLen >= workCap)
+                                    return true;
+                                AttrWord claimed = void;
+                                if (claimFinalizerBit(pool, gran, claimed))
+                                    workPtr[workLen++] = PendingFin(base, sz, claimed);
+                            }
+                        }
+                    }
+                    pg += n;
+                }
+                else
+                    pg++;
+            }
+        }
+        return false;
+    }
+
+    private void unlinkFinPin(FinPinRange* node) nothrow @nogc
+    {
+        rootsLock.wlock();
+        scope (exit) rootsLock.wunlock();
+        for (FinPinRange** pp = &finPinHead; *pp !is null; pp = &(*pp).next)
+        {
+            if (*pp is node)
+            {
+                *pp = node.next;
+                node.next = null;
+                return;
             }
         }
     }
 
     void runFinalizers(const scope void[] segment) nothrow
     {
-        auto heap = currentHeap();
-        if (!heap.collecting && atomicLoad(orphanCount) > 0)
-            adoptOrphans(heap);
+        if (tlsInFinalizerDepth > 0)
+            return;
 
-        ++tlsInFinalizerDepth;
-        scope (exit) --tlsInFinalizerDepth;
+        version (Windows)
+            initWinSuspendSupport();
 
-        finalizeHeapInSegment(heap, segment);
+        auto selfHeap = currentHeap();
+        auto self = ThreadBase.getThis();
 
-        // Also finalize matching objects in every shared region. Regions live
-        // for the whole process, so reading each slot under regionsLock is safe.
+        // Publish `runFinalizersActive > 0` (seq_cst) before suspending other
+        // threads so concurrent `freeLocal` / `resizeInPlace` defer freeing and
+        // `collectHeap` keeps `slock` across fiber scanning while destructors
+        // execute outside locks.
+        atomicOp!"+="(runFinalizersActive, 1);
+        scope (exit) atomicOp!"-="(runFinalizersActive, 1);
+
+        // Pre-allocate scratch buffers outside all locks; fall back to stack
+        // storage if the OS allocator refuses growth under OOM.
+        PendingFin[64] stackWork = void;
+        OsVec!PendingFin workVec;
+        scope (exit) workVec.release();
+        PendingFin* workPtr = stackWork.ptr;
+        size_t workCap = stackWork.length;
+        if (workVec.tryGrow(256))
+        {
+            workPtr = workVec.ptr;
+            workCap = workVec.cap;
+        }
+
+        // Pass A: caller's private heap, all unadopted (and retiring) orphans,
+        // and every other live thread's private heap.
+        {
+            OsVec!ThreadBase targets;
+            OsVec!(ThreadHeap*) targetHeaps;
+            scope (exit)
+            {
+                targets.release();
+                targetHeaps.release();
+            }
+            version (Windows)
+            {
+                OsVec!WinParkedContext parkedWin;
+                scope (exit) parkedWin.release();
+            }
+
+            size_t wantTargets = 32;
+            enum uint maxRetries = 64;
+            bool more = true;
+            while (more)
+            {
+                more = false;
+                uint retries = 0;
+                for (;;)
+                {
+                    if (targets.cap < wantTargets)
+                        targets.tryGrow(wantTargets);
+                    if (targetHeaps.cap < wantTargets)
+                        targetHeaps.tryGrow(wantTargets);
+                    version (Windows)
+                    {
+                        if (parkedWin.cap < wantTargets)
+                            parkedWin.tryGrow(wantTargets);
+                    }
+
+                    size_t workLen = 0;
+                    FinPinRange pinNode;
+                    bool retryNeeded = false;
+                    size_t growNeed = 0;
+
+                    {
+                        regionCollectLock.lock();
+                        scope (exit) regionCollectLock.unlock();
+
+                        auto slock = threadListLock();
+                        slock.lock_nothrow();
+                        scope (exit) slock.unlock_nothrow();
+
+                        rootsLock.wlock();
+                        scope (exit) rootsLock.wunlock();
+
+                        orphanLock.lock();
+                        scope (exit) orphanLock.unlock();
+
+                        size_t nOther = 0;
+                        for (ThreadBase t = __traits(getMember, ThreadBase, "sm_tbeg");
+                            t !is null; t = t.tupleof[tbField!"next"])
+                        {
+                            if (t is self || !t.isRunning)
+                                continue;
+                            auto hb = cast(ThreadHeap*) atomicLoad!(MemoryOrder.acq)(
+                                *cast(shared(void*)*) &t.tlsGCData());
+                            if (hb is null || hb is selfHeap)
+                                continue;
+                            nOther++;
+                        }
+
+                        size_t capAvail = targets.cap < targetHeaps.cap ? targets.cap : targetHeaps.cap;
+                        version (Windows)
+                        {
+                            if (parkedWin.cap < capAvail)
+                                capAvail = parkedWin.cap;
+                        }
+                        if (nOther > capAvail && nOther > wantTargets)
+                        {
+                            growNeed = nOther + 16;
+                        }
+                        else
+                        {
+                            targets.len = 0;
+                            targetHeaps.len = 0;
+                            for (ThreadBase t = __traits(getMember, ThreadBase, "sm_tbeg");
+                                t !is null; t = t.tupleof[tbField!"next"])
+                            {
+                                if (t is self || !t.isRunning)
+                                    continue;
+                                auto hb = cast(ThreadHeap*) atomicLoad!(MemoryOrder.acq)(
+                                    *cast(shared(void*)*) &t.tlsGCData());
+                                if (hb is null || hb is selfHeap)
+                                    continue;
+                                if (targets.len >= capAvail)
+                                    break;
+                                targets.ptr[targets.len] = t;
+                                targetHeaps.ptr[targetHeaps.len] = hb;
+                                targets.len++;
+                                targetHeaps.len++;
+                            }
+
+                            size_t lockedStructs = 0;
+                            scope (exit)
+                            {
+                                foreach (i; 0 .. lockedStructs)
+                                    targetHeaps.ptr[i].structLock.unlock();
+                            }
+                            foreach (i; 0 .. targetHeaps.len)
+                            {
+                                targetHeaps.ptr[i].structLock.lock();
+                                lockedStructs = i + 1;
+                            }
+
+                            const bool finalAttempt = retries >= maxRetries;
+                            version (Windows)
+                            {
+                                parkedWin.len = 0;
+                                scope (exit)
+                                {
+                                    foreach (i; 0 .. parkedWin.len)
+                                    {
+                                        winResumeOne(parkedWin.ptr[i].hndl);
+                                        parkedWin.ptr[i].regs[] = 0;
+                                    }
+                                    parkedWin.len = 0;
+                                }
+                                foreach (i; 0 .. targets.len)
+                                {
+                                    WinParkedContext wctx = void;
+                                    final switch (winSuspendOne(targets.ptr[i], wctx))
+                                    {
+                                        case WinSuspendResult.suspended:
+                                            parkedWin.ptr[parkedWin.len++] = wctx;
+                                            break;
+                                        case WinSuspendResult.exited:
+                                            targets.ptr[i] = null;
+                                            break;
+                                        case WinSuspendResult.retryNeeded:
+                                            if (finalAttempt)
+                                                targets.ptr[i] = null;
+                                            else
+                                                retryNeeded = true;
+                                            break;
+                                    }
+                                    if (retryNeeded)
+                                        break;
+                                }
+                            }
+                            else
+                            {
+                                size_t signalled = 0;
+                                size_t suspendedCount = 0;
+                                scope (exit)
+                                {
+                                    foreach (i; 0 .. suspendedCount)
+                                        if (auto t = targets.ptr[i])
+                                            druntimeResume(t);
+                                }
+                                foreach (i; 0 .. targets.len)
+                                {
+                                    if (druntimeSuspend(cast(Thread) cast(void*) targets.ptr[i]))
+                                        signalled++;
+                                    else
+                                        targets.ptr[i] = null;
+                                    suspendedCount = i + 1;
+                                }
+                                static if (suspendIsAsync)
+                                {
+                                    for (; signalled; --signalled)
+                                        while (sem_wait(&druntimeSuspendCount) != 0)
+                                            if (errno != EINTR)
+                                                break;
+                                }
+                            }
+
+                            if (!retryNeeded)
+                            {
+                                foreach (i; 0 .. targetHeaps.len)
+                                {
+                                    if (targets.ptr[i] is null)
+                                        continue;
+                                    auto hb = targetHeaps.ptr[i];
+                                    if (atomicLoad!(MemoryOrder.seq)(hb.collecting)
+                                        || atomicLoad!(MemoryOrder.seq)(hb.inMutator))
+                                    {
+                                        if (finalAttempt)
+                                            targets.ptr[i] = null;
+                                        else
+                                        {
+                                            retryNeeded = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!retryNeeded)
+                            {
+                                const toUnlock = lockedStructs;
+                                lockedStructs = 0;
+                                foreach (i; 0 .. toUnlock)
+                                    targetHeaps.ptr[i].structLock.unlock();
+
+                                if (!atomicLoad!(MemoryOrder.acq)(selfHeap.collecting))
+                                {
+                                    if (collectHeapFinalizersInSegment(selfHeap, segment, workPtr, workCap, workLen))
+                                        more = true;
+                                }
+                                if (!more)
+                                {
+                                    for (auto o = orphanList; o !is null; o = o.nextOrphan)
+                                    {
+                                        if (collectHeapFinalizersInSegment(o, segment, workPtr, workCap, workLen))
+                                        {
+                                            more = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!more)
+                                {
+                                    foreach (i; 0 .. targetHeaps.len)
+                                    {
+                                        if (targets.ptr[i] is null)
+                                            continue;
+                                        if (collectHeapFinalizersInSegment(targetHeaps.ptr[i], segment, workPtr, workCap, workLen))
+                                        {
+                                            more = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (workLen > 0)
+                                {
+                                    pinNode.ptr = workPtr;
+                                    pinNode.len = workLen;
+                                    pinNode.next = finPinHead;
+                                    finPinHead = &pinNode;
+                                }
+                            }
+                        }
+                    }
+
+                    if (growNeed > 0)
+                    {
+                        wantTargets = growNeed;
+                        continue;
+                    }
+                    if (retryNeeded)
+                    {
+                        if (++retries <= 4)
+                            Thread.yield();
+                        else
+                            Thread.sleep(dur!"msecs"(1));
+                        continue;
+                    }
+
+                    if (workLen > 0)
+                    {
+                        {
+                            ++tlsInFinalizerDepth;
+                            scope (exit) --tlsInFinalizerDepth;
+                            foreach (i; 0 .. workLen)
+                                finalizeBlock(workPtr[i].base, workPtr[i].size, workPtr[i].attr);
+                        }
+                        unlinkFinPin(&pinNode);
+                    }
+                    break;
+                }
+            }
+        }
+
+        // Pass B: finalize matching objects in every shared region. Finalizers
+        // execute outside `r.lock` while pinned via `finPinHead`.
         size_t nRegions;
         {
             regionsLock.lock();
@@ -1451,9 +1874,41 @@ class ThreadGC : GC
             }
             if (r is null || r.lock.heldByMe())
                 continue;
-            r.lock.lock();
-            scope (exit) r.lock.unlock();
-            finalizeHeapInSegment(r.heap, segment);
+
+            bool more = true;
+            while (more)
+            {
+                more = false;
+                size_t workLen = 0;
+                FinPinRange pinNode;
+                {
+                    r.lock.lock();
+                    scope (exit) r.lock.unlock();
+                    if (atomicLoad!(MemoryOrder.acq)(r.heap.collecting) || r.heap.inFinalizer)
+                        break;
+                    rootsLock.wlock();
+                    scope (exit) rootsLock.wunlock();
+                    if (collectHeapFinalizersInSegment(r.heap, segment, workPtr, workCap, workLen))
+                        more = true;
+                    if (workLen > 0)
+                    {
+                        pinNode.ptr = workPtr;
+                        pinNode.len = workLen;
+                        pinNode.next = finPinHead;
+                        finPinHead = &pinNode;
+                    }
+                }
+                if (workLen > 0)
+                {
+                    {
+                        ++tlsInFinalizerDepth;
+                        scope (exit) --tlsInFinalizerDepth;
+                        foreach (i; 0 .. workLen)
+                            finalizeBlock(workPtr[i].base, workPtr[i].size, workPtr[i].attr);
+                    }
+                    unlinkFinPin(&pinNode);
+                }
+            }
         }
     }
 
@@ -1479,13 +1934,16 @@ class ThreadGC : GC
     {
         import core.internal.gc.blockmeta : __arrayAllocLength, __arrayAllocLengthAtomic, __arrayStart;
 
+        if (tlsInFinalizerDepth > 0)
+            onInvalidMemoryOperationError();
         BlkInfo info;
         Region* r;
         if (arrayInfo(ptr, info, r) == Owner.none)
             return null;
+        scope (exit)
+            if (r)
+                r.lock.unlock();
         const used = atomic ? __arrayAllocLengthAtomic(info) : __arrayAllocLength(info);
-        if (r)
-            r.lock.unlock();
         return __arrayStart(info)[0 .. used];
     }
 
@@ -1493,6 +1951,8 @@ class ThreadGC : GC
     {
         import core.internal.gc.blockmeta : __arrayStart;
 
+        if (tlsInFinalizerDepth > 0)
+            onInvalidMemoryOperationError();
         if (newUsed < slice.length)
             return false;
         BlkInfo info;
@@ -1544,6 +2004,8 @@ class ThreadGC : GC
     {
         import core.internal.gc.blockmeta : __arrayStart, __arrayAllocLength, __arrayAllocLengthAtomic, __arrayAllocCapacity;
 
+        if (tlsInFinalizerDepth > 0)
+            onInvalidMemoryOperationError();
         BlkInfo info;
         Region* r;
         const own = arrayInfo(slice.ptr, info, r);
@@ -1585,6 +2047,8 @@ class ThreadGC : GC
     {
         import core.internal.gc.blockmeta : __arrayStart;
 
+        if (tlsInFinalizerDepth > 0)
+            onInvalidMemoryOperationError();
         if (existingUsed < slice.length)
             return false;
         BlkInfo info;
@@ -1613,7 +2077,7 @@ class ThreadGC : GC
     void initThread(ThreadBase t) nothrow @nogc
     {
         if (tlsHeap !is null)
-            t.tlsGCData() = tlsHeap;
+            atomicStore!(MemoryOrder.rel)(*cast(shared(void*)*) &t.tlsGCData(), cast(shared void*) tlsHeap);
     }
 
     void cleanupThread(ThreadBase t) nothrow @nogc
@@ -1626,7 +2090,9 @@ class ThreadGC : GC
         // `removeMember` on each region so a concurrent `collectRegion` never
         // observes a gap where `h` is in neither `r.members` nor `orphanList`,
         // while `adoptOrphans` leaves retiring heaps intact until detach ends.
-        ThreadHeap* h = (ThreadBase.getThis() is t) ? tlsHeap : cast(ThreadHeap*) t.tlsGCData();
+        ThreadHeap* h = (ThreadBase.getThis() is t)
+            ? tlsHeap
+            : cast(ThreadHeap*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &t.tlsGCData());
         if (h is null)
             return;
 
@@ -1634,12 +2100,12 @@ class ThreadGC : GC
         foreach (ref c; h.cur)
             c = BinCursor.init;
 
-        atomicStore(h.retiring, true);
+        atomicStore!(MemoryOrder.rel)(h.retiring, true);
         {
             orphanLock.lock();
             scope (exit) orphanLock.unlock();
-            if (h is mainHeap)
-                mainHeap = null;
+            if (h is cast(ThreadHeap*) atomicLoad!(MemoryOrder.acq)(*cast(shared(ThreadHeap*)*) &mainHeap))
+                atomicStore!(MemoryOrder.rel)(*cast(shared(ThreadHeap*)*) &mainHeap, cast(shared ThreadHeap*) null);
             h.nextOrphan = orphanList;
             orphanList = h;
         }
@@ -1650,10 +2116,17 @@ class ThreadGC : GC
 
         if (tlsHeap is h)
             tlsHeap = null;
-        t.tlsGCData() = null;
+        atomicStore!(MemoryOrder.rel)(*cast(shared(void*)*) &t.tlsGCData(), cast(shared void*) null);
 
-        atomicStore(h.retiring, false);
-        atomicOp!"+="(orphanCount, 1);
+        // Clear `retiring` and increment `orphanCount` atomically under
+        // `orphanLock` so `adoptOrphans` can never adopt `h` and decrement
+        // `orphanCount` before the matching increment runs.
+        {
+            orphanLock.lock();
+            scope (exit) orphanLock.unlock();
+            atomicStore!(MemoryOrder.rel)(h.retiring, false);
+            atomicOp!"+="(orphanCount, 1);
+        }
     }
 
     // -- shared regions ----------------------------------------------------
@@ -1714,7 +2187,7 @@ class ThreadGC : GC
         scope (exit)
         {
             if (collectingSet)
-                rh.collecting = false;
+                atomicStore!(MemoryOrder.rel)(rh.collecting, false);
             if (regionLockHeld)
                 r.lock.unlock();
             if (collectLockHeld)
@@ -1736,7 +2209,7 @@ class ThreadGC : GC
             regionLockHeld = true;
 
             if ((onlyIfThreshold && rh.allocSinceCollect < rh.threshold)
-                || rh.collecting || rh.inFinalizer)
+                || atomicLoad!(MemoryOrder.acq)(rh.collecting) || rh.inFinalizer)
                 return;
 
             // Re-check under r.lock against racing collectors and overlapping
@@ -1773,7 +2246,7 @@ class ThreadGC : GC
             }
 
             t0 = MonoTime.currTime;
-            rh.collecting = true;
+            atomicStore!(MemoryOrder.rel)(rh.collecting, true);
             collectingSet = true;
             rh.markOverflow = false;
             foreach (pi; 0 .. rh.index.pools.len)
@@ -1808,7 +2281,7 @@ class ThreadGC : GC
                     }
                     if (!threadListed(m.thread) || !m.thread.isRunning)
                         continue;
-                    r.parked.ptr[r.parked.len++] = m.thread;
+                    r.parked.ptr[r.parked.len++] = m;
                 }
 
                 size_t lockedStructs = 0;
@@ -1841,14 +2314,14 @@ class ThreadGC : GC
                     foreach (i; 0 .. r.parked.len)
                     {
                         WinParkedContext wctx = void;
-                        final switch (winSuspendOne(r.parked.ptr[i], wctx))
+                        final switch (winSuspendOne(r.parked.ptr[i].thread, wctx))
                         {
                             case WinSuspendResult.suspended:
                                 r.parkedWin.ptr[r.parkedWin.len++] = wctx;
                                 parkedOthers++;
                                 break;
                             case WinSuspendResult.exited:
-                                r.parked.ptr[i] = null; // exited meanwhile
+                                r.parked.ptr[i] = RegionMember.init; // exited meanwhile
                                 break;
                             case WinSuspendResult.retryNeeded:
                                 parkRetryNeeded = true;
@@ -1865,18 +2338,18 @@ class ThreadGC : GC
                     scope (exit)
                     {
                         foreach (i; 0 .. suspendedCount)
-                            if (auto t = r.parked.ptr[i])
+                            if (auto t = r.parked.ptr[i].thread)
                                 druntimeResume(t);
                     }
                     foreach (i; 0 .. r.parked.len)
                     {
-                        if (druntimeSuspend(cast(Thread) cast(void*) r.parked.ptr[i]))
+                        if (druntimeSuspend(cast(Thread) cast(void*) r.parked.ptr[i].thread))
                         {
                             signalled++;
                             parkedOthers++;
                         }
                         else
-                            r.parked.ptr[i] = null; // exited meanwhile
+                            r.parked.ptr[i] = RegionMember.init; // exited meanwhile
                         suspendedCount = i + 1;
                     }
                     static if (suspendIsAsync)
@@ -1925,7 +2398,7 @@ class ThreadGC : GC
                     else
                     {
                         foreach (i; 0 .. r.parked.len)
-                            if (auto t = r.parked.ptr[i])
+                            if (auto t = r.parked.ptr[i].thread)
                                 scanParkedThread(t, rh);
                     }
                     foreach (i; 0 .. r.members.len)
@@ -1935,7 +2408,7 @@ class ThreadGC : GC
                             continue;
                         bool wasParked = false;
                         foreach (j; 0 .. r.parked.len)
-                            if (r.parked.ptr[j] is m.thread)
+                            if (r.parked.ptr[j].thread is m.thread)
                             {
                                 wasParked = true;
                                 break;
@@ -1953,11 +2426,15 @@ class ThreadGC : GC
                     }
                     for (auto o = orphanList; o !is null; o = o.nextOrphan)
                         scanHeapContents(o, rh);
-                    scanSuspendedFibersInto(rh, r.parked.ptr[0 .. r.parked.len]);
+                    scanRegionFibers(rh, selfMember ? self : null, selfMember ? tlsHeap : null,
+                        r.parked.ptr[0 .. r.parked.len]);
                     foreach (ref rt; roots)
                         markCandidate(rh, rt.proot);
                     foreach (ref rg; ranges)
                         scanRange(rh, rg.pbot, rg.ptop);
+                    for (auto fp = finPinHead; fp !is null; fp = fp.next)
+                        foreach (fi; 0 .. fp.len)
+                            markCandidate(rh, fp.ptr[fi].base);
                     drain(rh);
 
                     version (Windows)
@@ -1975,7 +2452,7 @@ class ThreadGC : GC
                         const toResume = suspendedCount;
                         suspendedCount = 0;
                         foreach (i; 0 .. toResume)
-                            if (auto t = r.parked.ptr[i])
+                            if (auto t = r.parked.ptr[i].thread)
                                 druntimeResume(t);
                     }
                     pauseNs = (MonoTime.currTime - tPark).total!"nsecs";
@@ -1987,7 +2464,7 @@ class ThreadGC : GC
                 if (parkRetryNeeded)
                 {
                     collectingSet = false;
-                    rh.collecting = false;
+                    atomicStore!(MemoryOrder.rel)(rh.collecting, false);
                     regionLockHeld = false;
                     r.lock.unlock();
                     collectLockHeld = false;
@@ -2006,22 +2483,14 @@ class ThreadGC : GC
 
         // Record per-member recovery deadline BEFORE releasing regionCollectLock
         // so overlapping regions cannot re-park these members during our sweep.
+        // Every parked heap is still alive because `r.lock` blocks `removeMember`.
         if (parkedOthers > 0)
         {
             const waitNs = cooldownNsForPause(pauseNs);
             const memberDeadline = (MonoTime.currTime + dur!"nsecs"(waitNs)).ticks;
-            foreach (i; 0 .. r.members.len)
-            {
-                auto m = r.members.ptr[i];
-                if (m.thread is self)
-                    continue;
-                foreach (j; 0 .. r.parked.len)
-                    if (r.parked.ptr[j] is m.thread)
-                    {
-                        updateMaxTicks(m.heap.parkedUntilTicks, memberDeadline);
-                        break;
-                    }
-            }
+            foreach (j; 0 .. r.parked.len)
+                if (auto ph = r.parked.ptr[j].heap)
+                    updateMaxTicks(ph.parkedUntilTicks, memberDeadline);
         }
 
         collectLockHeld = false;
@@ -2118,7 +2587,7 @@ class ThreadGC : GC
             size_t pg = 0;
             while (pg < pool.npages)
             {
-                const k = pool.kind[pg];
+                const k = pool.loadKind(pg);
                 if (k < NBINS)
                 {
                     const sh = binShift[k];
@@ -2128,7 +2597,7 @@ class ThreadGC : GC
                     const g0 = pg * GRANS_PER_PAGE;
                     foreach (i; 0 .. per)
                     {
-                        const a = pool.attr[g0 + i * step];
+                        const a = pool.loadAttr(g0 + i * step);
                         if ((a & A_ALLOC) && !(a & BlkAttr.NO_SCAN))
                         {
                             auto blk = pbase + (i << sh);
@@ -2139,10 +2608,10 @@ class ThreadGC : GC
                 }
                 else if (k == PG_LARGE)
                 {
-                    size_t n = pool.info[pg];
+                    size_t n = pool.loadInfo(pg);
                     if (n == 0 || pg + n > pool.npages)
                         n = 1; // head being set up by its (parked) owner
-                    const a = pool.attr[pg * GRANS_PER_PAGE];
+                    const a = pool.loadAttr(pg * GRANS_PER_PAGE);
                     if ((a & A_ALLOC) && !(a & BlkAttr.NO_SCAN))
                     {
                         auto blk = pool.base + pg * PAGESIZE;
@@ -2211,6 +2680,8 @@ private:
 
     uint changeAttr(void* p, AttrWord mask, bool set) nothrow
     {
+        if (tlsInFinalizerDepth > 0)
+            onInvalidMemoryOperationError();
         Blk b;
         if (!p)
             return 0;
@@ -2218,18 +2689,18 @@ private:
         {
             if (b.base !is p)
                 return 0;
+            if (set && (mask & BlkAttr.FINALIZE))
+                b.pool.storeHasFinal(b.page, 1);
             auto ap = cast(shared(AttrWord)*) &b.pool.attr[b.gran];
             AttrWord oldv, newv;
             do
             {
-                oldv = atomicLoad(*ap);
+                oldv = atomicLoad!(MemoryOrder.acq)(*ap);
                 if (!(oldv & A_ALLOC))
                     return 0;
                 newv = set ? cast(AttrWord)(oldv | mask) : cast(AttrWord)(oldv & ~mask);
             }
             while (!cas(ap, oldv, newv));
-            if (set && (mask & BlkAttr.FINALIZE))
-                atomicStore(*cast(shared(ubyte)*) &b.pool.hasFinal[b.page], cast(ubyte) 1);
             return newv & A_MASK;
         }
         if (auto r = lockRegionOf(p, b))
@@ -2237,13 +2708,13 @@ private:
             scope (exit) r.lock.unlock();
             if (b.base !is p)
                 return 0;
-            auto a = b.pool.attr[b.gran];
+            auto a = b.pool.loadAttr(b.gran);
             if (!(a & A_ALLOC))
                 return 0;
+            if (set && (mask & BlkAttr.FINALIZE))
+                b.pool.storeHasFinal(b.page, 1);
             a = set ? cast(AttrWord)(a | mask) : cast(AttrWord)(a & ~mask);
             b.pool.storeAttr(b.gran, a);
-            if (set && (mask & BlkAttr.FINALIZE))
-                atomicStore(*cast(shared(ubyte)*) &b.pool.hasFinal[b.page], cast(ubyte) 1);
             return a & A_MASK;
         }
         globalLock.lock();
@@ -2254,14 +2725,14 @@ private:
         AttrWord oldv, newv;
         do
         {
-            oldv = atomicLoad(*ap);
+            oldv = atomicLoad!(MemoryOrder.acq)(*ap);
             if (!(oldv & A_ALLOC))
                 return 0;
             newv = set ? cast(AttrWord)(oldv | mask) : cast(AttrWord)(oldv & ~mask);
         }
         while (!cas(ap, oldv, newv));
         if (set && (mask & BlkAttr.FINALIZE))
-            atomicStore(*cast(shared(ubyte)*) &b.pool.hasFinal[b.page], cast(ubyte) 1);
+            b.pool.storeHasFinal(b.page, 1);
         return newv & A_MASK;
     }
 
@@ -2322,14 +2793,57 @@ private:
         const needed = addu(size, padding, overflow);
         if (overflow)
             return null;
+        // Defer publishing `BlkAttr.FINALIZE` until `setupMetadata` writes
+        // `TypeInfo` and any recycled freelist word at the class vptr slot is
+        // zeroed, so a concurrent `runFinalizers(segment)` never observes
+        // half-initialized finalizer metadata.
+        const bool deferFinal = (bits & BlkAttr.FINALIZE) != 0;
+        const uint allocBits = deferFinal ? (bits & ~BlkAttr.FINALIZE) : bits;
         size_t bsz = void;
-        auto p = r ? regionAllocBlock(r, needed, bits, bsz) : allocBlock(heap, needed, bits, bsz);
+        auto p = r ? regionAllocBlock(r, needed, allocBits, bsz) : allocBlock(heap, needed, allocBits, bsz);
         auto ret = setupMetadata(p[0 .. bsz], bits, padding, size, alignment, ti);
         if (zeroAll)
             memset(ret.ptr, 0, (bits & BlkAttr.NO_SCAN) ? size : ret.length);
-        else if (!(bits & BlkAttr.NO_SCAN) && ret.length > size)
-            memset(ret.ptr + size, 0, ret.length - size);
+        else
+        {
+            if (deferFinal && !(bits & BlkAttr.STRUCTFINAL) && ret.length >= (void*).sizeof)
+                *cast(void**) ret.ptr = null;
+            if (!(bits & BlkAttr.NO_SCAN) && ret.length > size)
+                memset(ret.ptr + size, 0, ret.length - size);
+        }
+        if (deferFinal)
+            publishFinalizeAttr(heap, r, p);
         return ret.ptr;
+    }
+
+    private static void publishFinalizeAttr(ThreadHeap* heap, Region* r, void* p) nothrow @nogc
+    {
+        if (r !is null)
+        {
+            r.lock.lock();
+            scope (exit) r.lock.unlock();
+            auto pool = r.heap.index.find(p);
+            if (pool is null)
+                return;
+            const off = cast(size_t)(p - pool.base);
+            const pg = off >> PAGE_SHIFT;
+            const gran = off >> GRAN_SHIFT;
+            pool.storeHasFinal(pg, 1);
+            const a = pool.loadAttr(gran);
+            if (a & A_ALLOC)
+                pool.storeAttr(gran, cast(AttrWord)(a | BlkAttr.FINALIZE));
+            return;
+        }
+        auto pool = heap.index.find(p);
+        if (pool is null)
+            return;
+        const off = cast(size_t)(p - pool.base);
+        const pg = off >> PAGE_SHIFT;
+        const gran = off >> GRAN_SHIFT;
+        pool.storeHasFinal(pg, 1);
+        const a = pool.loadAttr(gran);
+        if (a & A_ALLOC)
+            pool.storeAttr(gran, cast(AttrWord)(a | BlkAttr.FINALIZE));
     }
 
     /// Shrink or grow block `b` (base `p`) of `heap` in place. On success
@@ -2339,15 +2853,29 @@ private:
         enum uint strip = BlkAttr.APPENDABLE | BlkAttr.FINALIZE | BlkAttr.STRUCTFINAL;
         if (!bits)
             bits = b.attr & A_MASK & ~strip;
+        if (heap.region is null)
+        {
+            atomicStore!(MemoryOrder.seq)(heap.inMutator, true);
+            if (atomicLoad!(MemoryOrder.seq)(runFinalizersActive) > 0)
+            {
+                atomicStore!(MemoryOrder.rel)(heap.inMutator, false);
+                return false;
+            }
+        }
+        scope (exit)
+            if (heap.region is null)
+                atomicStore!(MemoryOrder.rel)(heap.inMutator, false);
+        size_t al = 16;
         static if (__traits(hasMember, BlkAttr, "ALIGNMENT_MASK"))
         {
-            const al = blockAlignment(bits);
+            al = blockAlignment(bits);
             if ((cast(size_t) p & (al - 1)) != 0)
                 return false;
         }
         if (b.size <= MAX_SMALL)
         {
-            if (size <= b.size && (b.size == binSize[0] || size > b.size / 2))
+            const minSz = al > binSize[0] ? al : binSize[0];
+            if (size <= b.size && (b.size <= minSz || size > b.size / 2))
             {
                 b.pool.storeAttr(b.gran, cast(AttrWord)(A_ALLOC | (bits & A_MASK)));
                 if (!(bits & BlkAttr.NO_SCAN))
@@ -2356,13 +2884,13 @@ private:
             }
             return false;
         }
-        if (size <= MAX_SMALL)
+        if (size <= MAX_SMALL && al <= MAX_SMALL)
             return false;
         size_t rounded = void;
         if (!roundUpPagesChecked(size, rounded))
             return false;
         const want = rounded / PAGESIZE;
-        if (want > uint.max)
+        if (want == 0 || want > uint.max)
             return false;
         const have = b.size / PAGESIZE;
         auto pool = b.pool;
@@ -2373,12 +2901,12 @@ private:
                 return false; // a dedicated pool holds exactly one block
             // Publish the smaller length first so concurrent readers never see
             // freed tail pages as part of this block.
-            atomicStore!(MemoryOrder.rel)(*cast(shared(uint)*) &pool.info[pg], cast(uint) want);
+            pool.storeInfo(pg, cast(uint) want);
             // Shrink in place: release the tail pages.
             foreach (k; pg + want .. pg + have)
             {
-                atomicStore!(MemoryOrder.rel)(*cast(shared(ubyte)*) &pool.kind[k], PG_FREE);
-                atomicStore!(MemoryOrder.rel)(*cast(shared(uint)*) &pool.info[k], 0u);
+                pool.storeKind(k, PG_FREE);
+                pool.storeInfo(k, 0u);
             }
             pool.freePages += have - want;
             if (want < have && pg + want < pool.searchHint)
@@ -2404,6 +2932,18 @@ private:
     {
         if (b.size <= MAX_SMALL || maxsize < minsize)
             return 0;
+        if (heap.region is null)
+        {
+            atomicStore!(MemoryOrder.seq)(heap.inMutator, true);
+            if (atomicLoad!(MemoryOrder.seq)(runFinalizersActive) > 0)
+            {
+                atomicStore!(MemoryOrder.rel)(heap.inMutator, false);
+                return 0;
+            }
+        }
+        scope (exit)
+            if (heap.region is null)
+                atomicStore!(MemoryOrder.rel)(heap.inMutator, false);
         auto pool = b.pool;
         const have = b.size / PAGESIZE;
         size_t minRounded = void;
@@ -2470,7 +3010,7 @@ private:
             auto pool = c.pool;
             const off = cast(size_t)(p - pool.base);
             if (bits & BlkAttr.FINALIZE)
-                atomicStore!(MemoryOrder.rel)(*cast(shared(ubyte)*) &pool.hasFinal[off >> PAGE_SHIFT], cast(ubyte) 1);
+                pool.storeHasFinal(off >> PAGE_SHIFT, 1);
             pool.storeAttr(off >> GRAN_SHIFT, cast(AttrWord)(A_ALLOC | (bits & A_MASK)));
             bsz = binSize[bin];
             heap.usedBytes += bsz;
@@ -2521,7 +3061,7 @@ private:
             }
             if (list is null)
                 continue;
-            heap.allocSinceCollect += nfree * cs;
+            atomicStore!(MemoryOrder.raw)(*cast(shared(size_t)*) &heap.allocSinceCollect, heap.allocSinceCollect + nfree * cs);
             c.free = list;
             c.pool = pool;
             return list;
@@ -2530,9 +3070,9 @@ private:
         // Fresh page.
         PageRef r = takePages(heap, 1);
         auto pool = r.pool;
-        pool.info[r.pg] = 0;
-        pool.hasFinal[r.pg] = 0;
-        atomicStore!(MemoryOrder.rel)(*cast(shared(ubyte)*) &pool.kind[r.pg], cast(ubyte) bin);
+        pool.storeInfoRaw(r.pg, 0);
+        pool.storeHasFinal(r.pg, 0);
+        pool.storeKind(r.pg, cast(ubyte) bin);
         auto pbase = pool.base + r.pg * PAGESIZE;
         void* list = null;
         for (size_t i = perPage; i-- > 0;)
@@ -2541,7 +3081,7 @@ private:
             *cast(void**) slot = list;
             list = slot;
         }
-        heap.allocSinceCollect += PAGESIZE;
+        atomicStore!(MemoryOrder.raw)(*cast(shared(size_t)*) &heap.allocSinceCollect, heap.allocSinceCollect + PAGESIZE);
         c.free = list;
         c.pool = pool;
         return list;
@@ -2613,18 +3153,18 @@ private:
         auto r = takePages(heap, n, alignment);
         auto pool = r.pool;
         // Publish order for concurrent `locateConcurrent`: info -> kind -> attr (last).
-        pool.info[r.pg] = cast(uint) n;
+        pool.storeInfo(r.pg, cast(uint) n);
         foreach (k; 1 .. n)
-            pool.info[r.pg + k] = cast(uint) k;
-        atomicStore!(MemoryOrder.rel)(*cast(shared(ubyte)*) &pool.kind[r.pg], PG_LARGE);
+            pool.storeInfoRaw(r.pg + k, cast(uint) k);
+        pool.storeKind(r.pg, PG_LARGE);
         foreach (k; 1 .. n)
-            atomicStore!(MemoryOrder.rel)(*cast(shared(ubyte)*) &pool.kind[r.pg + k], PG_CONT);
-        pool.hasFinal[r.pg] = (bits & BlkAttr.FINALIZE) ? 1 : 0;
+            pool.storeKind(r.pg + k, PG_CONT);
+        pool.storeHasFinal(r.pg, (bits & BlkAttr.FINALIZE) ? 1 : 0);
         pool.storeAttr(r.pg * GRANS_PER_PAGE, cast(AttrWord)(A_ALLOC | (bits & A_MASK)));
         bsz = n * PAGESIZE;
         heap.usedBytes += bsz;
         heap.allocatedTotal += bsz;
-        heap.allocSinceCollect += bsz;
+        atomicStore!(MemoryOrder.raw)(*cast(shared(size_t)*) &heap.allocSinceCollect, heap.allocSinceCollect + bsz);
         return pool.base + r.pg * PAGESIZE;
     }
 
@@ -2637,19 +3177,35 @@ private:
                 return false;
         foreach (k; pg + have .. pg + have + extra)
         {
-            pool.info[k] = cast(uint)(k - pg);
-            atomicStore!(MemoryOrder.rel)(*cast(shared(ubyte)*) &pool.kind[k], PG_CONT);
+            pool.storeInfoRaw(k, cast(uint)(k - pg));
+            pool.storeKind(k, PG_CONT);
         }
         pool.freePages -= extra;
-        atomicStore!(MemoryOrder.rel)(*cast(shared(uint)*) &pool.info[pg], cast(uint)(have + extra));
-        heap.usedBytes += extra * PAGESIZE;
-        heap.allocatedTotal += extra * PAGESIZE;
-        heap.allocSinceCollect += extra * PAGESIZE;
+        pool.storeInfo(pg, cast(uint)(have + extra));
+        const extraBytes = extra * PAGESIZE;
+        heap.usedBytes += extraBytes;
+        heap.allocatedTotal += extraBytes;
+        if (heap.region !is null)
+            if (auto own = tlsHeap)
+                own.allocatedTotal += extraBytes;
+        atomicStore!(MemoryOrder.raw)(*cast(shared(size_t)*) &heap.allocSinceCollect, heap.allocSinceCollect + extraBytes);
         return true;
     }
 
     void freeLocal(ThreadHeap* heap, ref Blk b) nothrow @nogc
     {
+        if (heap.region is null)
+        {
+            atomicStore!(MemoryOrder.seq)(heap.inMutator, true);
+            if (atomicLoad!(MemoryOrder.seq)(runFinalizersActive) > 0)
+            {
+                atomicStore!(MemoryOrder.rel)(heap.inMutator, false);
+                return; // defer free while runFinalizers is active
+            }
+        }
+        scope (exit)
+            if (heap.region is null)
+                atomicStore!(MemoryOrder.rel)(heap.inMutator, false);
         auto pool = b.pool;
         pool.storeAttr(b.gran, 0);
         heap.usedBytes -= b.size;
@@ -2679,11 +3235,11 @@ private:
         // Unpublish `A_ALLOC` first so concurrent `locateConcurrent` immediately
         // stops seeing this block before `kind` / `info` are cleared.
         pool.storeAttr(pg * GRANS_PER_PAGE, 0);
-        pool.hasFinal[pg] = 0;
+        pool.storeHasFinal(pg, 0);
         for (size_t k = pg + n; k-- > pg;)
         {
-            atomicStore!(MemoryOrder.rel)(*cast(shared(ubyte)*) &pool.kind[k], PG_FREE);
-            atomicStore!(MemoryOrder.rel)(*cast(shared(uint)*) &pool.info[k], 0u);
+            pool.storeKind(k, PG_FREE);
+            pool.storeInfo(k, 0u);
         }
         pool.freePages += n;
         if (pg < pool.searchHint)
@@ -2723,7 +3279,7 @@ private:
         for (auto cur = orphanList; cur !is null;)
         {
             auto next = cur.nextOrphan;
-            if (atomicLoad(cur.retiring))
+            if (atomicLoad!(MemoryOrder.acq)(cur.retiring))
             {
                 prev = &cur.nextOrphan;
             }
@@ -2770,19 +3326,22 @@ private:
 
     void collectHeap(ThreadHeap* heap) nothrow
     {
-        if (tlsInFinalizerDepth > 0 || heap.collecting || heap.inFinalizer)
+        if (tlsInFinalizerDepth > 0 || atomicLoad!(MemoryOrder.acq)(heap.collecting) || heap.inFinalizer)
             return;
         auto self = ThreadBase.getThis();
         if (self is null)
             return; // unattached thread: no stack bounds, never collect
 
         const t0 = MonoTime.currTime;
-        heap.collecting = true;
-        scope (exit) heap.collecting = false;
+        // Dekker store paired with `atomicOp!"+="(runFinalizersActive, 1)` in
+        // `runFinalizers` and `atomicLoad!(MemoryOrder.seq)(runFinalizersActive)`
+        // in `scanSuspendedFibers`.
+        atomicStore!(MemoryOrder.seq)(heap.collecting, true);
+        scope (exit) atomicStore!(MemoryOrder.rel)(heap.collecting, false);
         heap.markOverflow = false;
 
         const oc = atomicLoad(orphanCount);
-        auto curMain = cast(ThreadHeap*) atomicLoad(*cast(shared(ThreadHeap*)*) &mainHeap);
+        auto curMain = cast(ThreadHeap*) atomicLoad!(MemoryOrder.acq)(*cast(shared(ThreadHeap*)*) &mainHeap);
         const shouldAdopt = oc > 0 && (heap is curMain || curMain is null || oc >= orphanOverflowThreshold);
         const adopted = shouldAdopt && adoptOrphans(heap);
 
@@ -2808,9 +3367,9 @@ private:
             drain(heap);
         });
 
-        // Roots: suspended fibers (not running on any thread). Any of them
-        // may be resumed on this thread and hold this heap's blocks.
-        scanSuspendedFibers(heap);
+        // Roots: suspended fibers owned by this private heap (ranges are
+        // snapshotted under `slock` and scanned after unlocking `slock`).
+        scanSuspendedFibers(heap, self);
         drain(heap);
 
         // Roots: this thread's TLS.
@@ -2818,7 +3377,7 @@ private:
             rt_tlsgc_scan(tlsData, (void* b, void* e) nothrow { scanRange(heap, b, e); });
         drain(heap);
 
-        // Roots: global roots and ranges (static data, addRoot, addRange).
+        // Roots: global roots, ranges, and blocks pinned by `runFinalizers`.
         {
             rootsLock.rlock();
             scope (exit) rootsLock.runlock();
@@ -2826,6 +3385,9 @@ private:
                 markCandidate(heap, r.proot);
             foreach (ref r; ranges)
                 scanRange(heap, r.pbot, r.ptop);
+            for (auto fp = finPinHead; fp !is null; fp = fp.next)
+                foreach (fi; 0 .. fp.len)
+                    markCandidate(heap, fp.ptr[fi].base);
         }
         drain(heap);
 
@@ -2863,80 +3425,107 @@ private:
         }
     }
 
-    /// True if `c` is any listed thread's immutable main stack (`&t.m_main`).
-    /// Caller holds `ThreadBase.slock`. Never touches `t.m_curr` or `w.within`
-    /// on unsuspended threads.
-    private static bool isThreadMainContext(StackContext* c) nothrow @nogc
+    /// True if `c` is a GC-allocated `StackContext` owned by `heap` (i.e.
+    /// `new StackContext` inside `Fiber.allocStack()`).
+    ///
+    /// Because `ThreadBase.m_main` sits at a non-zero offset inside the
+    /// `ThreadBase` class instance (verified by `static assert` above) and
+    /// off-GC `Thread` main stacks are not in any pool, `base is c` rejects
+    /// every thread main stack `&t.m_main` in O(1) without walking `sm_tbeg`.
+    private static bool isHeapOwnedFiber(ThreadHeap* heap, StackContext* c) nothrow @nogc
     {
-        for (ThreadBase t = __traits(getMember, ThreadBase, "sm_tbeg"); t !is null;
-            t = t.tupleof[tbField!"next"])
-            if (&t.tupleof[tbField!"m_main"] is c)
+        if (heap is null || c is null)
+            return false;
+        auto pool = heap.index.find(c);
+        if (pool is null)
+            return false;
+        void* base;
+        size_t sz, gran, pg;
+        return pool.locate(c, base, sz, gran, pg) && base is c;
+    }
+
+    /// True if `c` is on `t`'s active stack context chain (`m_curr` -> `.within`).
+    /// Only call for `t is self` or a parked thread.
+    private static bool isInContextChain(ThreadBase t, StackContext* c) nothrow @nogc
+    {
+        if (t is null || c is null)
+            return false;
+        for (auto w = t.tupleof[tbField!"m_curr"]; w !is null; w = w.within)
+            if (w is c)
                 return true;
         return false;
     }
 
-    /// True if `within` equals `t.m_curr` for any parked thread `t` in `parked`.
+    /// True if `within` equals `t.m_curr` for any parked member `t` in `parked`.
     /// That holds only when `t` was suspended mid-`pushContext` (between
     /// `c.within = m_curr` and `m_curr = c`) or mid-`popContext` (between
     /// `m_curr = c.within` and `c.within = null`, spanning `swapContext`).
-    private static bool isParkedTransition(StackContext* within, ThreadBase[] parked) nothrow @nogc
+    private static bool isParkedTransition(StackContext* within, RegionMember[] parked) nothrow @nogc
     {
-        foreach (t; parked)
-            if (t !is null && t.tupleof[tbField!"m_curr"] is within)
+        foreach (ref m; parked)
+            if (m.thread !is null && m.thread.tupleof[tbField!"m_curr"] is within)
                 return true;
         return false;
     }
 
-    /// Scan suspended fiber contexts from `sm_cbeg` without walking unsuspended
-    /// threads' `m_curr`/`within` chains. Caller holds `ThreadBase.slock`.
+    /// Scan suspended fibers owned by private heap `heap`.
     ///
-    /// A running fiber has `c.within !is null` (and `tstack == bstack`); a main
-    /// thread's stack is `&t.m_main`. Only truly suspended fibers have
-    /// `c.within is null`, `tstack != bstack`, and `!isThreadMainContext(c)`,
-    /// except during region collection (`parked.length > 0`), where a fiber with
-    /// `c.within is t.m_curr` for a parked member `t` was caught in the
-    /// `pushContext`/`popContext` window and must still be scanned.
-    private static void scanSuspendedFiberList(ThreadHeap* heap, ThreadBase[] parked = null) nothrow @nogc
-    {
-        for (StackContext* c = __traits(getMember, ThreadBase, "sm_cbeg"); c !is null; c = c.next)
-        {
-            // Cheap O(1) checks ahead of the O(T) `isThreadMainContext` walk:
-            // skips active fibers, terminated fibers, and idle main stacks.
-            auto within = cast(StackContext*) atomicLoad!(MemoryOrder.acq)(*cast(shared(StackContext*)*) &c.within);
-            const bool parkedTrans = within !is null && parked.length != 0 && isParkedTransition(within, parked);
-            if (within !is null && !parkedTrans)
-                continue;
-            auto bs = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.bstack);
-            auto ts = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.tstack);
-            if (ts is null || bs is null || ts is bs)
-                continue;
-            if (!parkedTrans)
-            {
-                if (isThreadMainContext(c))
-                    continue;
-                // Re-check both `within` and `tstack` after the snapshot to skip
-                // a fiber that was just resumed or reset on another thread.
-                if (atomicLoad!(MemoryOrder.acq)(*cast(shared(StackContext*)*) &c.within) !is null)
-                    continue;
-                if (cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.tstack) !is ts)
-                    continue;
-            }
-            scanRange(heap, ts, bs);
-        }
-    }
-
-    static void scanSuspendedFibers(ThreadHeap* heap) nothrow
+    /// Only `StackContext`s allocated in `heap` are inspected, eliminating
+    /// cross-thread TOCTOU and ARM64 weak-memory races against sibling threads'
+    /// live/resetting fibers and region fibers.
+    ///
+    /// In the common case (`runFinalizersActive == 0`), owned `(tstack, bstack)`
+    /// ranges are snapshotted under `ThreadBase.slock` and `scanRange` runs
+    /// after releasing `slock`, avoiding cross-thread `slock` stalls during
+    /// stack scanning. When `runFinalizersActive > 0` (Dekker-paired with
+    /// `heap.collecting`), `slock` stays held across `scanRange` so concurrent
+    /// `Fiber.freeStack()` cannot unmap a fiber stack mid-scan.
+    static void scanSuspendedFibers(ThreadHeap* heap, ThreadBase self) nothrow
     {
         static if (__traits(compiles, __traits(getMember, ThreadBase, "sm_cbeg"))
             && __traits(compiles, __traits(getMember, ThreadBase, "sm_tbeg"))
             && __traits(compiles, __traits(getMember, ThreadBase, "slock").lock_nothrow())
             && tbField!"next" >= 0 && tbField!"m_main" >= 0)
         {
-            auto lock = __traits(getMember, ThreadBase, "slock");
-            lock.lock_nothrow();
-            scope (exit) lock.unlock_nothrow();
-            markThreadObjects(heap);
-            scanSuspendedFiberList(heap);
+            const bool keepLock = atomicLoad!(MemoryOrder.seq)(runFinalizersActive) > 0;
+            ScanRange[16] localBuf = void;
+            size_t localLen = 0;
+            heap.fiberRanges.len = 0;
+
+            {
+                auto lock = __traits(getMember, ThreadBase, "slock");
+                lock.lock_nothrow();
+                scope (exit) lock.unlock_nothrow();
+
+                markThreadObjects(heap);
+
+                for (StackContext* c = __traits(getMember, ThreadBase, "sm_cbeg"); c !is null; c = c.next)
+                {
+                    if (!isHeapOwnedFiber(heap, c))
+                        continue;
+                    if (isInContextChain(self, c))
+                        continue;
+                    auto within = cast(StackContext*) atomicLoad!(MemoryOrder.acq)(*cast(shared(StackContext*)*) &c.within);
+                    if (within !is null)
+                        continue;
+                    auto bs = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.bstack);
+                    auto ts = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.tstack);
+                    if (ts is null || bs is null || ts is bs)
+                        continue;
+                    if (keepLock)
+                        scanRange(heap, ts, bs);
+                    else if (localLen < localBuf.length)
+                        localBuf[localLen++] = ScanRange(ts, bs);
+                    else if (!heap.fiberRanges.tryPush(ScanRange(ts, bs)))
+                        scanRange(heap, ts, bs); // OOM fallback: scan inline under slock
+                }
+            }
+
+            foreach (i; 0 .. localLen)
+                scanRange(heap, localBuf[i].pbot, localBuf[i].ptop);
+            foreach (i; 0 .. heap.fiberRanges.len)
+                scanRange(heap, heap.fiberRanges.ptr[i].pbot, heap.fiberRanges.ptr[i].ptop);
+            heap.fiberRanges.len = 0;
         }
         else
             static assert(false, "druntime thread internals changed; update tgc fiber scanning");
@@ -2957,13 +3546,113 @@ private:
             markCandidate(heap, cast(void*) starting[i]);
     }
 
-    /// Like scanSuspendedFibers, for a caller that already holds the
-    /// thread-list lock and has parked the members it scanned.
-    static void scanSuspendedFibersInto(ThreadHeap* heap, ThreadBase[] parked = null) nothrow
+    /// Scan fibers owned by region `rh`, `selfHeap` (if `self` is a member),
+    /// any parked member's private heap, or any heap on `orphanList`, plus any
+    /// fiber caught mid-`pushContext`/`popContext` on a parked member.
+    ///
+    /// Caller holds `regionCollectLock`, `r.lock`, `ThreadBase.slock`, and
+    /// `orphanLock`, with all listed running members in `parked` suspended.
+    static void scanRegionFibers(
+        ThreadHeap* rh,
+        ThreadBase self,
+        ThreadHeap* selfHeap,
+        RegionMember[] parked) nothrow
     {
-        markThreadObjects(heap);
-        scanSuspendedFiberList(heap, parked);
-        drain(heap);
+        markThreadObjects(rh);
+
+        // Only check unowned contexts for `isParkedTransition` when at least
+        // one parked member was suspended with `m_lock == true` (inside
+        // `Fiber.switchIn`/`switchOut`), avoiding even reading `c.within` of
+        // non-member fibers in the steady state.
+        bool anyParkedLocked = false;
+        foreach (ref m; parked)
+        {
+            if (m.thread !is null
+                && atomicLoad!(MemoryOrder.acq)(*cast(shared(bool)*) &m.thread.tupleof[tbField!"m_lock"]))
+            {
+                anyParkedLocked = true;
+                break;
+            }
+        }
+
+        for (StackContext* c = __traits(getMember, ThreadBase, "sm_cbeg"); c !is null; c = c.next)
+        {
+            bool ownedBySelf = false;
+            bool ownedByQuiescent = false;
+
+            if (isHeapOwnedFiber(rh, c))
+            {
+                ownedByQuiescent = true;
+            }
+            else if (selfHeap !is null && isHeapOwnedFiber(selfHeap, c))
+            {
+                ownedBySelf = true;
+            }
+            else
+            {
+                foreach (ref m; parked)
+                {
+                    if (m.heap !is null && isHeapOwnedFiber(m.heap, c))
+                    {
+                        ownedByQuiescent = true;
+                        break;
+                    }
+                }
+                if (!ownedByQuiescent)
+                {
+                    for (auto o = orphanList; o !is null; o = o.nextOrphan)
+                    {
+                        if (isHeapOwnedFiber(o, c))
+                        {
+                            ownedByQuiescent = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (ownedBySelf)
+            {
+                if (isInContextChain(self, c))
+                    continue;
+                auto within = cast(StackContext*) atomicLoad!(MemoryOrder.acq)(*cast(shared(StackContext*)*) &c.within);
+                if (within !is null)
+                    continue;
+                auto bs = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.bstack);
+                auto ts = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.tstack);
+                if (ts !is null && bs !is null && ts !is bs)
+                    scanRange(rh, ts, bs);
+                continue;
+            }
+
+            if (ownedByQuiescent)
+            {
+                // Every thread that may execute this fiber (`r.heap`, a parked
+                // member's heap, or an exited orphan) is either `self` or
+                // parked. Omitting the `c.within is null` filter closes the
+                // `pushContext`/`popContext` root-loss window completely.
+                if (self !is null && isInContextChain(self, c))
+                    continue;
+                auto bs = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.bstack);
+                auto ts = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.tstack);
+                if (ts !is null && bs !is null && ts !is bs)
+                    scanRange(rh, ts, bs);
+                continue;
+            }
+
+            if (anyParkedLocked)
+            {
+                auto within = cast(StackContext*) atomicLoad!(MemoryOrder.acq)(*cast(shared(StackContext*)*) &c.within);
+                if (within !is null && isParkedTransition(within, parked))
+                {
+                    auto bs = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.bstack);
+                    auto ts = cast(void*) atomicLoad!(MemoryOrder.acq)(*cast(shared(void*)*) &c.tstack);
+                    if (ts !is null && bs !is null && ts !is bs)
+                        scanRange(rh, ts, bs);
+                }
+            }
+        }
+        drain(rh);
     }
 
     pragma(inline, true)
@@ -3111,12 +3800,15 @@ private:
                 auto pool = heap.index.pools.ptr[pi];
                 foreach (pg; 0 .. pool.npages)
                 {
-                    if (!pool.hasFinal[pg])
+                    if (!pool.loadHasFinal(pg))
                         continue;
                     forEachBlockInPage(pool, pg, (void* base, size_t size, size_t gran) nothrow {
-                        const a = pool.attr[gran];
-                        if ((a & A_ALLOC) && (a & BlkAttr.FINALIZE) && !pool.isMarked(gran))
-                            finalizeBlock(base, size, a);
+                        if (!pool.isMarked(gran))
+                        {
+                            AttrWord claimed = void;
+                            if (claimFinalizerBit(pool, gran, claimed))
+                                finalizeBlock(base, size, claimed);
+                        }
                     });
                 }
             }
@@ -3141,7 +3833,7 @@ private:
                     foreach (i; 0 .. per)
                     {
                         const g = g0 + i * step;
-                        const a = pool.attr[g];
+                        const a = pool.loadAttr(g);
                         if (a & A_ALLOC)
                         {
                             if (pool.isMarked(g))
@@ -3157,16 +3849,16 @@ private:
                     }
                     if (live == 0)
                     {
-                        atomicStore!(MemoryOrder.rel)(*cast(shared(ubyte)*) &pool.kind[pg], PG_FREE);
+                        pool.storeKind(pg, PG_FREE);
                         pool.listed[pg] = 0;
-                        pool.hasFinal[pg] = 0;
+                        pool.storeHasFinal(pg, 0);
                         pool.freePages++;
                         if (pg < pool.searchHint)
                             pool.searchHint = pg;
                     }
                     else
                     {
-                        pool.hasFinal[pg] = fin;
+                        pool.storeHasFinal(pg, fin);
                         if (nfree && heap.partial[k].tryPush(PageRef(pool, pg)))
                             pool.listed[pg] = 1;
                         else
@@ -3178,7 +3870,7 @@ private:
                 {
                     const n = pool.info[pg];
                     const g = pg * GRANS_PER_PAGE;
-                    if ((pool.attr[g] & A_ALLOC) && !pool.isMarked(g))
+                    if ((pool.loadAttr(g) & A_ALLOC) && !pool.isMarked(g))
                     {
                         heap.usedBytes -= n * PAGESIZE;
                         if (pool.dedicated)
@@ -3193,7 +3885,7 @@ private:
                 else
                     pg++;
             }
-            if (pool.dedicated && !(pool.attr[pool.headPage * GRANS_PER_PAGE] & A_ALLOC))
+            if (pool.dedicated && !(pool.loadAttr(pool.headPage * GRANS_PER_PAGE) & A_ALLOC))
             {
                 unregisterPool(heap, pool);
                 continue; // same index now holds the next pool
@@ -3221,9 +3913,11 @@ extern (C) uint _d_tgc_region_create() nothrow @nogc
         onInvalidMemoryOperationError();
     regionsLock.lock();
     scope (exit) regionsLock.unlock();
+    if (regionTable.len == regionTable.cap)
+        regionTable.grow(regionTable.len + 1);
     const id = cast(uint)(regionTable.len + 1);
     auto r = Region.create(id);
-    regionTable.push(r);
+    regionTable.ptr[regionTable.len++] = r;
     return id;
 }
 
@@ -3347,13 +4041,15 @@ extern (C) bool _d_tgc_region_stats(uint regionId, TgcRegionStats* out_) nothrow
     auto r = findRegion(regionId);
     if (r is null || out_ is null)
         return false;
+    if (tlsInFinalizerDepth > 0 && !r.lock.heldByMe())
+        return false;
     r.lock.lock();
+    scope (exit) r.lock.unlock();
     out_.usedBytes = r.heap.usedBytes;
     out_.mappedBytes = r.heap.poolPages * PAGESIZE;
     out_.members = r.members.len;
     out_.collections = r.heap.numCollections;
     out_.lastPauseNs = r.lastPauseNs;
     out_.maxPauseNs = r.maxPauseNs;
-    r.lock.unlock();
     return true;
 }

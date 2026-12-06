@@ -459,6 +459,48 @@ struct Pool
     {
         return atomicLoad!(MemoryOrder.acq)(*cast(shared(AttrWord)*) &attr[gran]);
     }
+
+    pragma(inline, true)
+    void storeKind(size_t pg, ubyte k) nothrow @nogc
+    {
+        atomicStore!(MemoryOrder.rel)(*cast(shared(ubyte)*) &kind[pg], k);
+    }
+
+    pragma(inline, true)
+    ubyte loadKind(size_t pg) const nothrow @nogc
+    {
+        return atomicLoad!(MemoryOrder.acq)(*cast(shared(ubyte)*) &kind[pg]);
+    }
+
+    pragma(inline, true)
+    void storeInfo(size_t pg, uint v) nothrow @nogc
+    {
+        atomicStore!(MemoryOrder.rel)(*cast(shared(uint)*) &info[pg], v);
+    }
+
+    pragma(inline, true)
+    void storeInfoRaw(size_t pg, uint v) nothrow @nogc
+    {
+        atomicStore!(MemoryOrder.raw)(*cast(shared(uint)*) &info[pg], v);
+    }
+
+    pragma(inline, true)
+    uint loadInfo(size_t pg) const nothrow @nogc
+    {
+        return atomicLoad!(MemoryOrder.acq)(*cast(shared(uint)*) &info[pg]);
+    }
+
+    pragma(inline, true)
+    void storeHasFinal(size_t pg, ubyte v) nothrow @nogc
+    {
+        atomicStore!(MemoryOrder.rel)(*cast(shared(ubyte)*) &hasFinal[pg], v);
+    }
+
+    pragma(inline, true)
+    ubyte loadHasFinal(size_t pg) const nothrow @nogc
+    {
+        return atomicLoad!(MemoryOrder.acq)(*cast(shared(ubyte)*) &hasFinal[pg]);
+    }
 }
 
 /// Sorted (by base address) set of pools with O(log n) lookup.
