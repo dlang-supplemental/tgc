@@ -69,7 +69,11 @@ RegionScope enterMessaging() nothrow
  */
 Tid spawnInRegion(F, T...)(Region region, F fn, T args)
 {
-    region.attach();
+    // Enter `region` while calling `std.concurrency.spawn` so the child's
+    // MessageBox (plus its Mutex/Condition), the caller's lazy `thisTid`
+    // MessageBox, the thread closure, and the Thread object are all allocated
+    // in `region` rather than on the caller's private heap.
+    auto s = region.enter();
     return spawn(&regionEntry!(F, T), region.id, fn, args);
 }
 
