@@ -3900,10 +3900,15 @@ private:
 // branch). The D wrapper is `tgc.region`.
 // ---------------------------------------------------------------------------
 
-/// Version string of this collector.
+/// Version string of this collector (primary source: root `VERSION`).
 extern (C) const(char)* _d_tgc_version() nothrow @nogc
 {
-    return "0.2.0";
+    // Strip trailing newline from the root VERSION file.
+    enum string raw = import("VERSION");
+    enum string ver = (raw.length && (raw[$ - 1] == '\n' || raw[$ - 1] == '\r')
+        ? raw[0 .. $ - (raw.length >= 2 && raw[$ - 2] == '\r' ? 2 : 1)]
+        : raw) ~ '\0';
+    return ver.ptr;
 }
 
 /// Create a partitioned shared region; returns its id (never 0).

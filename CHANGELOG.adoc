@@ -3,6 +3,9 @@
 [[changelog-unreleased]]
 == Unreleased
 
+[[changelog-v0.2.1]]
+== 0.2.1 - 2026-12-06
+
 === Concurrency, safety, and architecture hardening
 
 Completes all `tgc`-side work for issues #3 to #14 (#3-#8 and #10-#14 fixed in `tgc`; #9 fixed for thread-owned, region-owned, and orphaned fibers). Remaining #9 items genuinely require upstream druntime changes: transparent cross-thread migration of private (non-region) `core.thread.Fiber` instances, off-GC `StackContext` tracking, eliminating the `O(F_total)` `sm_cbeg` pointer walk under `slock` (all need druntime `StackContext.gcData` + `_d_gc_onFiberCreate`/`Destroy`/`Acquire` hooks), and upgrading druntime's `MemoryOrder.raw` `ThreadBase.m_lock` writes/reads to `seq`/`rel`/`acq` on ARM64/weak-memory targets.
