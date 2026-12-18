@@ -210,26 +210,32 @@ jobs:
             pkg install -y ldc dub ca_root_nss
           run: |
             set -eux
-            run_with_lldb() {
+            ulimit -c unlimited
+            run_with_core() {
               compiler="$1"
+              rm -f ./*.core
               if dub test --compiler="$compiler" -- -v; then
                 return 0
               fi
-              echo "=== FreeBSD $compiler dub test failed; attempting lldb capture ==="
+              echo "=== FreeBSD $compiler dub test failed; inspecting core dump ==="
+              ls -la ./*.core 2>/dev/null || true
+              CORE=$(ls -t ./*.core 2>/dev/null | head -n 1 || true)
               BIN="./tgc-test-unittest"
               if [ ! -x "$BIN" ]; then
                 BIN=$(find . -maxdepth 3 -name 'tgc-test-*' -type f -perm +111 | head -n 1 || true)
               fi
-              i=1
-              while [ "$i" -le 10 ] && [ -n "$BIN" ] && [ -x "$BIN" ]; do
-                echo "--- lldb attempt $i ---"
-                lldb -b -o "run -v" -o "thread backtrace all" -o "register read" -o "disassemble --pc" "$BIN" > /tmp/lldb.out 2>&1 || true
-                cat /tmp/lldb.out
-                if grep -Eq "stop reason = (signal|exception)" /tmp/lldb.out; then
-                  break
-                fi
-                i=$((i + 1))
-              done
+              if [ -n "$CORE" ] && [ -n "$BIN" ] && [ -x "$BIN" ]; then
+                timeout 60 lldb -b --no-lldbinit \
+                  -o "settings set auto-confirm true" \
+                  -o "thread backtrace all" \
+                  -o "register read" \
+                  -o "disassemble --pc" \
+                  -o "quit" \
+                  -c "$CORE" "$BIN" < /dev/null || true
+              else
+                echo "No core dump found (CORE='$CORE' BIN='$BIN')"
+                sysctl kern.corefile kern.coredump || true
+              fi
               return 1
             }
             if [ "${{ matrix.compiler }}" = "dmd" ]; then
@@ -239,10 +245,10 @@ jobs:
               tar -C /tmp/dmd -xf /tmp/dmd.tar.xz
               export PATH="/tmp/dmd/dmd2/freebsd/bin64:$PATH"
               dmd --version
-              run_with_lldb dmd
+              run_with_core dmd
               dub test --compiler=dmd --config=unittest-rtflag -- --DRT-gcopt=gc:tgc -v
             else
               ldc2 --version
-              run_with_lldb ldc2
+              run_with_core ldc2
               dub test --compiler=ldc2 --config=unittest-rtflag -- --DRT-gcopt=gc:tgc -v
             fi
