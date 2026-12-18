@@ -1,5 +1,7 @@
 = changelog
 
+See also the link:https://dlang-supplemental.github.io/docs/home/changelog/[dlang-supplemental Docs Hub Changelog].
+
 [[changelog-unreleased]]
 == Unreleased
 
