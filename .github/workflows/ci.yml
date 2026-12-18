@@ -210,6 +210,28 @@ jobs:
             pkg install -y ldc dub ca_root_nss
           run: |
             set -eux
+            run_with_lldb() {
+              compiler="$1"
+              if dub test --compiler="$compiler" -- -v; then
+                return 0
+              fi
+              echo "=== FreeBSD $compiler dub test failed; attempting lldb capture ==="
+              BIN="./tgc-test-unittest"
+              if [ ! -x "$BIN" ]; then
+                BIN=$(find . -maxdepth 3 -name 'tgc-test-*' -type f -perm +111 | head -n 1 || true)
+              fi
+              i=1
+              while [ "$i" -le 10 ] && [ -n "$BIN" ] && [ -x "$BIN" ]; do
+                echo "--- lldb attempt $i ---"
+                lldb -b -o "run -v" -o "thread backtrace all" -o "register read" -o "disassemble --pc" "$BIN" > /tmp/lldb.out 2>&1 || true
+                cat /tmp/lldb.out
+                if grep -Eq "stop reason = (signal|exception)" /tmp/lldb.out; then
+                  break
+                fi
+                i=$((i + 1))
+              done
+              return 1
+            }
             if [ "${{ matrix.compiler }}" = "dmd" ]; then
               VER=$(fetch -qo - https://downloads.dlang.org/releases/LATEST)
               fetch -o /tmp/dmd.tar.xz "https://downloads.dlang.org/releases/2.x/${VER}/dmd.${VER}.freebsd-64.tar.xz"
@@ -217,16 +239,10 @@ jobs:
               tar -C /tmp/dmd -xf /tmp/dmd.tar.xz
               export PATH="/tmp/dmd/dmd2/freebsd/bin64:$PATH"
               dmd --version
-              dub test --compiler=dmd -- -v || {
-                for f in test/tgc_smoke.d test/tgc_responsiveness.d test/tgc_correctness.d test/tgc_regions.d; do
-                  echo "=== FreeBSD DMD isolating $f ==="
-                  dmd -unittest -main -g -d-version=Tgc_default -J. -I=source -of=/tmp/tgc_iso source/tgc/package.d source/tgc/gcobj.d source/tgc/region.d source/tgc/concurrency.d source/core/internal/gc/impl/tgc/gc.d source/core/internal/gc/impl/tgc/pool.d "$f"
-                  /tmp/tgc_iso -v || { lldb -b -o "run -v" -o "thread backtrace all" /tmp/tgc_iso || true; exit 1; }
-                done
-              }
+              run_with_lldb dmd
               dub test --compiler=dmd --config=unittest-rtflag -- --DRT-gcopt=gc:tgc -v
             else
               ldc2 --version
-              dub test --compiler=ldc2 -- -v
+              run_with_lldb ldc2
               dub test --compiler=ldc2 --config=unittest-rtflag -- --DRT-gcopt=gc:tgc -v
             fi
