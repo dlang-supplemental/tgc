@@ -145,9 +145,9 @@ Each version keeps its own CI snapshot at `https://dlang-supplemental.github.io/
 The live implementation is dense.
 Rather than start in [`gc.d`](source/core/internal/gc/impl/tgc/gc.d), follow a **reconstructed** teaching walk (not literal git history):
 
-. [`pathogenesis/manifest.sdl`](pathogenesis/manifest.sdl) — ordered steps
+. [`pathogenesis/manifest.kdl`](pathogenesis/manifest.kdl) — ordered steps
 . [`pathogenesis/steps/`](pathogenesis/steps/) — naive sketches + lesson notes
-. [`composition/aspects.sdl`](composition/aspects.sdl) — finished-system aspect map
+. [`composition/aspects.kdl`](composition/aspects.kdl) — finished-system aspect map
 . Schema: [`pathogenesis/SCHEMA.adoc`](pathogenesis/SCHEMA.adoc)
 
 Design background:

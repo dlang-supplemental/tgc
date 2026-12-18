@@ -13,18 +13,18 @@ link:https://connectome-fs.github.io/connectome-fs/manual/connectome-fs/0.1/expl
 ----
 pathogenesis/
   SCHEMA.adoc          // this file (optional to copy)
-  manifest.sdl         // walk metadata + ordered steps
+  manifest.kdl         // walk metadata + ordered steps
   steps/
     NN-slug/
-      step.sdl         // lesson metadata
+      step.kdl         // lesson metadata
       tree/            // optional synthetic sources for this step
 composition/
-  aspects.sdl          // aspect graph for the finished system
+  aspects.kdl          // aspect graph for the finished system
 ----
 
-== `manifest.sdl`
+== `manifest.kdl`
 
-[source,sdl]
+[source,kdl]
 ----
 pathogenesis {
     id "org.example.project.walk"
@@ -38,9 +38,9 @@ pathogenesis {
 }
 ----
 
-== `step.sdl`
+== `step.kdl`
 
-[source,sdl]
+[source,kdl]
 ----
 step {
     id "01-naive"
@@ -50,7 +50,7 @@ step {
     lesson """
     What the learner should notice at this step.
     """
-    aspect "bump-alloc"  // links into composition/aspects.sdl
+    aspect "bump-alloc"  // links into composition/aspects.kdl
     // optional: git_commit "abcdef…" when a real commit matches
     // optional: evolves_from "00-prior"
 }
@@ -59,9 +59,9 @@ step {
 Synthetic sources for the step live under `tree/` (any relative paths).
 If omitted, the step is notes-only and may `anchor` into the live tree via composition.
 
-== `composition/aspects.sdl`
+== `composition/aspects.kdl`
 
-[source,sdl]
+[source,kdl]
 ----
 composition {
     aspect "bump-alloc" {
